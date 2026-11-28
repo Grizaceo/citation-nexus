@@ -118,14 +118,25 @@ describe("chooseDigestMode", () => {
 });
 
 describe("toInferenceSource", () => {
-  it("maps the SDK's enum values", () => {
+  it("maps the uppercase enum names from the docs", () => {
     expect(toInferenceSource("ON_DEVICE")).toBe("on-device");
     expect(toInferenceSource("IN_CLOUD")).toBe("cloud");
   });
 
-  it("falls back to unknown", () => {
+  it("maps the lowercase values the SDK bundle emits", () => {
+    expect(toInferenceSource("on_device")).toBe("on-device");
+    expect(toInferenceSource("in_cloud")).toBe("cloud");
+  });
+
+  it("tolerates hyphens and surrounding whitespace", () => {
+    expect(toInferenceSource(" on-device ")).toBe("on-device");
+    expect(toInferenceSource("in-cloud")).toBe("cloud");
+  });
+
+  it("falls back to unknown — never claims a source it cannot see", () => {
     expect(toInferenceSource(undefined)).toBe("unknown");
     expect(toInferenceSource(null)).toBe("unknown");
+    expect(toInferenceSource("")).toBe("unknown");
     expect(toInferenceSource("SOMETHING_ELSE")).toBe("unknown");
   });
 });
