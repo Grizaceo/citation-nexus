@@ -74,33 +74,52 @@ caches it). This is the same artifact the library fetches by
 default; the extension just pins the source so the user can
 audit it.
 
-### `https://generativelanguage.googleapis.com/*`
-
-The optional AI feature (Firebase AI Logic). The extension
-asks the Gemini API for an explanation of a cited term. The
-short form of the request runs on the on-device model
-(Gemini Nano, through Chrome's Prompt API) whenever the device
-has it; this host permission covers the cloud-hosted fallback
-when it does not, and the long-form "Summarize page" request.
-No request is made unless the user clicks an AI action.
-
 ### `https://firebasevertexai.googleapis.com/*`
 
-The same Firebase AI Logic feature, on the Vertex AI backend
-(the alternative to the Gemini Developer API). Declared so the
-extension keeps working whichever provider the user's Firebase
-project was set up with.
+The optional AI feature (Firebase AI Logic). This is the Gemini
+endpoint the shipped SDK actually calls: in `@firebase/ai` 3.x,
+`DEFAULT_DOMAIN` is `firebasevertexai.googleapis.com` for *both*
+backends — `GoogleAIBackend` changes the model path, not the
+hostname. The extension asks for an explanation of a cited term. The
+short form of the request runs on the on-device model (Gemini Nano,
+through Chrome's Prompt API) whenever the device has it; this host
+permission covers the cloud-hosted fallback when it does not, and the
+long-form "Summarize page" request. No request is made unless the
+user clicks an AI action.
 
-### `https://firebaseappcheck.googleapis.com/*`
+### `https://content-firebaseappcheck.googleapis.com/*`
 
-App Check token exchange. Firebase AI Logic enforces App Check
-on all projects, and the extension must prove its identity to
-the Gemini endpoint before the request is accepted.
+App Check token exchange. Firebase AI Logic enforces App Check on
+all projects, and the extension must prove its identity to the
+Gemini endpoint before the request is accepted. Note the `content-`
+prefix: this is the SDK's `BASE_ENDPOINT`. The bare
+`firebaseappcheck.googleapis.com` host is **not** the one this SDK
+version calls, so declaring it would have been a permission for a
+service the extension never reaches.
 
-### `https://firebaseinstallations.googleapis.com/*`
+### `https://www.google.com/*`
 
-Firebase Installations, used by App Check to resolve the
-Firebase installation id for the web app.
+The reCAPTCHA Enterprise script, loaded by the production App Check
+provider (`https://www.google.com/recaptcha/enterprise.js`). The
+script is fetched lazily, only when a reCAPTCHA Enterprise site key
+is configured and no debug token is in use; the debug-token path
+never loads it. The permission is required for the released build to
+be able to obtain an App Check token at all.
+
+### Hosts we deliberately do NOT declare
+
+- `generativelanguage.googleapis.com` — the standalone Gemini
+  Developer API. `@firebase/ai` 3.1.0 never contacts it; it is not
+  present in the built bundle.
+- `firebaseinstallations.googleapis.com` — the Firebase Installations
+  (FID) service. `@firebase/app-check` does not depend on
+  `@firebase/installations`, and the package is not in the built
+  bundle.
+- `recaptchaenterprise.googleapis.com` — not referenced by the SDK.
+
+The rule we applied: every declared host was confirmed by grepping
+the built extension for the literal hostname. A host we cannot point
+to in the bundle is a permission we cannot justify.
 
 ## Why we are NOT using `*://*/*`
 
@@ -137,10 +156,12 @@ which happen only when the user explicitly enables the
 opt-in embeddings feature, (b) the user's own [Save]
 action which fetches a PDF from the URL the citation points
 to (e.g. arxiv.org/pdf/..., europepmc.org, etc.), and (c) the
-AI requests the user explicitly triggers: a one-sentence
-explanation of a cited term and, if the user clicks
-[Summarize page], an excerpt of the page text — sent to the
-Gemini endpoint through Firebase AI Logic. The short
+AI requests the user explicitly triggers: an explanation of a
+cited term — the term itself, the single sentence it was
+found in (capped at ~500 characters), and the page title —
+and, if the user clicks [Summarize page], an excerpt of the
+page text (up to ~8,000 characters) plus the page title —
+sent to the Gemini endpoint through Firebase AI Logic. The
 explanation runs on the on-device model (Gemini Nano) when the
 device supports it, in which case no text leaves the machine;
 an "Offline only" toggle guarantees that nothing is sent at
