@@ -131,7 +131,7 @@ one actually handled the request.
   popup and the bridge are unaffected.
 - The App Check **debug token** is a secret: it is never committed
   to the repository (`.env*` is gitignored).
-- Test suite: 341 vitest tests (24 files), 16 bridge tests, 13
+- Test suite: 346 vitest tests (25 files), 16 bridge tests, 13
   native-host tests, and a goldset of 24 patterns at macro F1
   1.000. The README and this changelog cite those numbers.
 

@@ -141,7 +141,7 @@ nexus-bridge --port 3002
 ### Tests
 
 ```bash
-npm test              # vitest: 341 unit + integration tests
+npm test              # vitest: 346 unit + integration tests
 cd bridge && pytest   # bridge API + protocol tests (16)
 cd ../agent && python3 -m pytest tests/   # native host tests (13)
 ```
