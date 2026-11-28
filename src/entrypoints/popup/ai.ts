@@ -181,6 +181,18 @@ async function getClient(): Promise<HybridAiClient> {
 }
 
 // ── Features ─────────────────────────────────────────────────
+/** The active tab's title, used to orient the model ("the document
+ *  is titled X"). Undefined when the tab can't be read — the prompt
+ *  simply omits the line. */
+async function activePageTitle(): Promise<string | undefined> {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return tab?.title || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function handleExplain(detail: ExplainDetail): Promise<void> {
   clearOutput();
   paintStatus("ready", "thinking…");
@@ -192,6 +204,7 @@ async function handleExplain(detail: ExplainDetail): Promise<void> {
         label: detail.label,
         category: detail.category,
         context: detail.context,
+        pageTitle: await activePageTitle(),
       },
       { offlineOnly }
     );
