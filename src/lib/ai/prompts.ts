@@ -1,0 +1,197 @@
+// Citation Nexus — Hybrid AI prompts and routing policy
+//
+// Pure module: no Firebase import, no DOM, no chrome.* API. Everything
+// here is unit-testable and safe to import from the popup, the options
+// page, or a future CLI.
+//
+// Two jobs:
+//
+//   1. Build the prompt text for each AI feature.
+//
+//   2. Decide WHICH inference mode a request should use
+//      (on-device first, cloud first, on-device only, cloud only).
+//
+// The routing policy IS the product decision of the hybrid app:
+//
+//   - Short, contextual asks (explain a citation in the sentence it
+//     was found in) run on-device when Gemini Nano is available:
+//     no network round-trip, no cost, works offline, and the page
+//     text never leaves the device.
+//
+//   - Long-context work (digesting a whole page) always goes to the
+//     cloud: the on-device model caps out at 9,216 input tokens and
+//     has no multi-turn chat, so it cannot hold a full article. The
+//     on-device path is for the *short* ask.
+//
+// The mode names mirror Firebase AI Logic's `InferenceMode` enum but
+// live in their own type so this module — and its tests — never have
+// to pull the Firebase SDK in.
+
+/** Inference modes, mirroring `InferenceMode` in firebase/ai. */
+export type RouteMode =
+  | "prefer_on_device"
+  | "only_on_device"
+  | "prefer_in_cloud"
+  | "only_in_cloud";
+
+/**
+ * Max characters we are willing to send to the on-device model.
+ *
+ * The hard cap is 9,216 input tokens (~4 chars/token → roughly 36k
+ * characters). We stay well under it on purpose: the on-device model
+ * is single-turn, slow on long inputs, and the whole point of the
+ * on-device path is the *short* ask. Anything longer goes to the
+ * cloud, where the context window is not the constraint.
+ */
+export const ON_DEVICE_INPUT_CHAR_LIMIT = 1_500;
+
+/** Where a response was actually produced. */
+export type InferenceSource = "on-device" | "cloud" | "unknown";
+
+export interface RoutingDecision {
+  /** The mode the request should be issued with. */
+  mode: RouteMode;
+  /** Human-readable explanation — surfaced in the popup so the user
+   *  can see *why* a request went where it went. */
+  reason: string;
+  /** True when the request must not be sent anywhere at all (the
+   *  user turned on offline-only and the feature needs the cloud). */
+  blocked: boolean;
+}
+
+export interface ExplainRequest {
+  /** The matched surface form, e.g. "arXiv:2401.01234". */
+  term: string;
+  /** Pattern label, e.g. "arXiv ID". */
+  label: string;
+  /** Pattern category, e.g. "citation". */
+  category: string;
+  /** The sentence the term was found in. May be empty for metadata
+   *  findings (meta tags, JSON-LD) that have no surrounding prose. */
+  context: string;
+  /** Page title — gives the model some orientation. */
+  pageTitle?: string;
+}
+
+export interface RoutingOptions {
+  /** Offline-only mode: never send anything to the cloud. */
+  offlineOnly: boolean;
+}
+
+/**
+ * Prompt for "explain this reference in the sentence it was found in".
+ *
+ * Kept deliberately short and single-turn: the on-device model only
+ * supports single-turn text generation, so a multi-turn prompt would
+ * silently fall back to the cloud and break the hybrid story.
+ */
+export function buildExplainPrompt(req: ExplainRequest): string {
+  const lines = [
+    "You are helping a researcher who is skimming a scientific document.",
+    `The reader highlighted the term "${req.term}" (${req.label}, ${req.category}).`,
+  ];
+  if (req.context) {
+    lines.push(`It appears in this sentence: "${req.context}"`);
+  }
+  if (req.pageTitle) {
+    lines.push(`The document is titled "${req.pageTitle}".`);
+  }
+  lines.push(
+    "",
+    "In 2 to 4 sentences: say what this term refers to and why it matters in that sentence.",
+    "Plain prose. No markdown, no bullet points, no headings.",
+    "If the term is an identifier you cannot recognise, describe what kind of work it most",
+    "likely is and what the reader should look for — do not invent a specific title."
+  );
+  return lines.join("\n");
+}
+
+/**
+ * Prompt for the page digest — the deliberately cloud-side feature.
+ *
+ * Long context: the whole page excerpt goes to the cloud model, which
+ * has the context window for it. The on-device model cannot take
+ * this input at all.
+ */
+export function buildDigestPrompt(excerpt: string, pageTitle?: string): string {
+  const lines = [
+    "Summarise this document for a researcher who is skimming it.",
+    "Focus on three things: the main claim, the cited works that matter, and the open questions.",
+    "Write 5 to 8 sentences of plain prose. No markdown, no bullet points, no headings.",
+    "",
+  ];
+  if (pageTitle) lines.push(`Title: ${pageTitle}`);
+  lines.push("---", excerpt);
+  return lines.join("\n");
+}
+
+/**
+ * Route an "explain" request.
+ *
+ * - Offline-only → on-device only (and it will fail loudly if Gemini
+ *   Nano is not installed; that is the honest behaviour for a mode
+ *   whose whole promise is "nothing leaves the device").
+ * - Long context → cloud first (the on-device model would truncate
+ *   or refuse).
+ * - Otherwise → on-device first, cloud fallback.
+ */
+export function chooseExplainMode(
+  req: ExplainRequest,
+  opts: RoutingOptions
+): RoutingDecision {
+  if (opts.offlineOnly) {
+    return {
+      mode: "only_on_device",
+      reason: "Offline-only mode — the request never leaves the device.",
+      blocked: false,
+    };
+  }
+  const contextChars = req.context.length + req.term.length;
+  if (contextChars > ON_DEVICE_INPUT_CHAR_LIMIT) {
+    return {
+      mode: "prefer_in_cloud",
+      reason: `Long context (${contextChars} chars) — handled by the cloud model.`,
+      blocked: false,
+    };
+  }
+  return {
+    mode: "prefer_on_device",
+    reason: "Short context — runs on-device when Gemini Nano is available.",
+    blocked: false,
+  };
+}
+
+/**
+ * Route the page digest. Always cloud-side: the input is too long for
+ * the on-device model. In offline-only mode the request is blocked
+ * rather than silently sent to the cloud — the user asked for
+ * offline-only, and quietly ignoring that would be a privacy bug.
+ */
+export function chooseDigestMode(opts: RoutingOptions): RoutingDecision {
+  if (opts.offlineOnly) {
+    return {
+      mode: "only_in_cloud",
+      reason: "Blocked — the page digest needs the cloud model.",
+      blocked: true,
+    };
+  }
+  return {
+    mode: "only_in_cloud",
+    reason: "Long context — the page digest is computed by the cloud model.",
+    blocked: false,
+  };
+}
+
+/**
+ * Map the SDK's `inferenceSource` to our own vocabulary.
+ *
+ * The SDK reports "ON_DEVICE" / "IN_CLOUD" on the response (JS SDK
+ * v12.5.0+). Anything else (older SDK, cloud-only path) is
+ * "unknown" — we still show the text, we just can't claim where it
+ * came from.
+ */
+export function toInferenceSource(raw?: string | null): InferenceSource {
+  if (raw === "ON_DEVICE") return "on-device";
+  if (raw === "IN_CLOUD") return "cloud";
+  return "unknown";
+}

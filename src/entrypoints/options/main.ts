@@ -1,6 +1,13 @@
 // Citation Nexus — Options page
-// Renders the available pattern sets, persists user toggles, and exposes
-// the local bridge URL.
+// Renders the available pattern sets, persists user toggles, exposes
+// the local bridge URL, and accepts a Firebase web config for the
+// hybrid AI features.
+
+import {
+  FIREBASE_CONFIG_STORAGE_KEY,
+  firebaseConfigFromStorage,
+  isFirebaseConfigComplete,
+} from "@/lib/ai/config";
 
 const STORAGE_KEY = "nx.settings.v1";
 
@@ -78,4 +85,66 @@ async function paintOptions(): Promise<void> {
   });
 }
 
+// ── Firebase config (hybrid AI) ───────────────────────────────
+// Stored in chrome.storage.local — never in the repo, never sent
+// anywhere. The popup reads it at startup and uses it to initialize
+// the Firebase app + App Check.
+const FIREBASE_TEXTAREA = document.getElementById(
+  "nx-firebase-config"
+) as HTMLTextAreaElement | null;
+const FIREBASE_STATUS = document.getElementById("nx-firebase-status");
+
+function paintFirebaseStatus(): void {
+  if (!FIREBASE_STATUS || !FIREBASE_TEXTAREA) return;
+  const raw = FIREBASE_TEXTAREA.value.trim();
+  if (!raw) {
+    FIREBASE_STATUS.textContent =
+      "Not configured — the AI features stay disabled.";
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    FIREBASE_STATUS.textContent = "Invalid JSON — the saved config was left untouched.";
+    return;
+  }
+  const cfg = firebaseConfigFromStorage(parsed);
+  FIREBASE_STATUS.textContent = isFirebaseConfigComplete(cfg)
+    ? "Config looks complete. Reopen the popup to use the AI features."
+    : "Config is missing apiKey, projectId or appId.";
+}
+
+async function loadFirebaseConfig(): Promise<void> {
+  const stored = (await chrome.storage.local.get(
+    FIREBASE_CONFIG_STORAGE_KEY
+  )) as Record<string, unknown>;
+  const cfg = stored[FIREBASE_CONFIG_STORAGE_KEY];
+  if (FIREBASE_TEXTAREA) {
+    FIREBASE_TEXTAREA.value =
+      cfg && typeof cfg === "object" ? JSON.stringify(cfg, null, 2) : "";
+  }
+  paintFirebaseStatus();
+}
+
+FIREBASE_TEXTAREA?.addEventListener("change", async () => {
+  const raw = FIREBASE_TEXTAREA.value.trim();
+  if (!raw) {
+    await chrome.storage.local.remove(FIREBASE_CONFIG_STORAGE_KEY);
+    paintFirebaseStatus();
+    return;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    await chrome.storage.local.set({
+      [FIREBASE_CONFIG_STORAGE_KEY]: parsed,
+    });
+  } catch {
+    // Leave the previously saved config in place; the status line
+    // explains why nothing changed.
+  }
+  paintFirebaseStatus();
+});
+
 paintOptions();
+void loadFirebaseConfig();

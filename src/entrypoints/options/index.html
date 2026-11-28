@@ -33,6 +33,23 @@
       </section>
 
       <section>
+        <h2>AI (Firebase AI Logic)</h2>
+        <p class="nx-help">
+          The hybrid AI features — on-device explanations (Gemini Nano via
+          Chrome's Prompt API) with a cloud fallback — need a Firebase
+          project. Paste the web app config from
+          <em>Project settings → Your apps → SDK setup and configuration</em>.
+          The config is stored locally in this browser and never leaves it.
+          Leave this empty to run the extension without the AI features.
+        </p>
+        <label>
+          <span>Firebase web config (JSON)</span>
+          <textarea id="nx-firebase-config" rows="8" spellcheck="false"></textarea>
+        </label>
+        <p class="nx-help" id="nx-firebase-status"></p>
+      </section>
+
+      <section>
         <h2>About</h2>
         <p class="nx-help">
           Citation Nexus detects academic citations and English-language

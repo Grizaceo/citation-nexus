@@ -133,6 +133,30 @@ export function findSentences(text: string): Sentence[] {
   return out;
 }
 
+/**
+ * Return the sentence that contains the [start, end) span, or
+ * undefined when the span falls outside every sentence boundary.
+ *
+ * Used by the AI feature to give the model the *prose context* a
+ * citation was found in — "what is this reference, and why does it
+ * matter here?" needs the sentence, not just the bare identifier.
+ * The sentence boundaries are the same ones the highlighter uses, so
+ * the context matches what the reader sees highlighted on the page.
+ */
+export function findContainingSentence(
+  text: string,
+  start: number,
+  end: number
+): string | undefined {
+  for (const sent of findSentences(text)) {
+    if (start >= sent.start && end <= sent.end) {
+      const trimmed = sent.text.trim();
+      return trimmed.length > 0 ? trimmed : undefined;
+    }
+  }
+  return undefined;
+}
+
 function buildSpanTree(
   text: string,
   findings: Finding[],

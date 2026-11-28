@@ -10,7 +10,7 @@ export default defineConfig({
   manifest: {
     name: "Citation Nexus",
     description:
-      "Detect citations (arXiv, DOI, PubMed, GitHub) and English-language science concepts on web pages; highlight for diagonal reading; agentic bridge.",
+      "Detect citations (arXiv, DOI, PubMed, GitHub) and science concepts on web pages; explain them with hybrid AI that runs on-device first (Firebase AI Logic).",
     permissions: [
       "storage",
       "activeTab",
@@ -26,11 +26,23 @@ export default defineConfig({
     // the bundle by ~62 MB. With them, the SW lazily fetches
     // (~5-15 MB total) on first model load, then Chrome caches
     // it for subsequent popup opens.
+    //
+    // The *.googleapis.com entries are for Firebase AI Logic:
+    // the Gemini API endpoint (Gemini Developer API backend), the
+    // Vertex AI endpoint (alternative backend), the App Check token
+    // exchange, and the Firebase Installations service (app id →
+    // FID, used by App Check). The on-device path talks to Chrome's
+    // Prompt API, not to any of these — so with "Offline only"
+    // turned on, no request ever leaves the machine.
     host_permissions: [
       "http://127.0.0.1:3002/*",
       "http://localhost:3002/*",
       "https://huggingface.co/*",
       "https://cdn.jsdelivr.net/*",
+      "https://generativelanguage.googleapis.com/*",
+      "https://firebasevertexai.googleapis.com/*",
+      "https://firebaseappcheck.googleapis.com/*",
+      "https://firebaseinstallations.googleapis.com/*",
     ],
     action: {
       default_title: "Citation Nexus",

@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Goldset F1](https://img.shields.io/badge/goldset_F1-1.000-brightgreen)](goldset/reports/latest.md)
-[![Tests](https://img.shields.io/badge/tests-257_passing-brightgreen)](#tests)
+[![Tests](https://img.shields.io/badge/tests-319_passing-brightgreen)](#tests)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue)](src)
 
 Chrome extension (Manifest V3) that detects **academic citations** and
@@ -62,6 +62,44 @@ recipe to add a new pattern or set.
 
 3. **CDP / kimi-webbridge** — control Chrome from a CLI agent and *see*
    the popup. See [`docs/AGENT.md`](docs/AGENT.md).
+
+## AI — hybrid inference (Firebase AI Logic)
+
+The popup has an optional AI layer that explains a citation *in the
+sentence it was found in*. It is built on **Firebase AI Logic
+hybrid inference**, and the routing is the point:
+
+| Feature | Where it runs | Why |
+|---|---|---|
+| **Explain** — one cited term, grounded in its sentence | **on-device first** (Gemini Nano via Chrome's Prompt API), cloud fallback | A sentence is short: no network, no cost, works offline, and the text never leaves the machine |
+| **Summarize page** — digest of the page text | **cloud only** | Long context; the on-device model caps at 9,216 input tokens and is single-turn |
+| **Offline only** toggle | — | Nothing may leave the device: [Explain] is forced on-device (and fails loudly if there is no local model), [Summarize page] is disabled instead of silently falling back |
+
+Every answer carries a badge — **on-device** or **cloud** — taken
+from the SDK's own `inferenceSource`, so the routing is visible
+rather than claimed.
+
+Setup (needs a Firebase project — see
+[`docs/HACKATHON.md`](docs/HACKATHON.md) for the full walkthrough):
+
+```bash
+cp .env.example .env.local   # fill in your Firebase web config
+npm run build                # the config is inlined at build time
+```
+
+…or paste the config into the extension's Options page at runtime,
+which needs no rebuild. The AI features stay disabled until one of
+the two is in place; the scanner works either way.
+
+Code map:
+
+- `src/lib/ai/prompts.ts` — prompts + the routing policy (pure,
+  unit-tested, no SDK import).
+- `src/lib/ai/client.ts` — the client behind a dependency-injection
+  seam, so the tests never touch the network.
+- `src/lib/ai/firebase.ts` — the only file that imports
+  `firebase/ai`.
+- `src/entrypoints/popup/ai.ts` — the popup's AI panel.
 
 ## Quick start
 

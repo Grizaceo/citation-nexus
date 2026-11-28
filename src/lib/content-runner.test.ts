@@ -126,4 +126,36 @@ describe("runScanCycle", () => {
       expect(finding).toHaveProperty("end");
     }
   });
+
+  it("captures the sentence each finding was found in", () => {
+    // The AI feature explains a citation *in the context it was cited
+    // in*, so the scanner ships the sentence along with the match.
+    const p = mount("We build on arXiv:2401.01234 for the tokenizer.");
+    const sent: ScanMessage[] = [];
+    runScanCycle(
+      p,
+      registry,
+      { url: "u", title: "t" },
+      (msg) => sent.push(msg)
+    );
+    const finding = sent[0]!.payload.findings.find((f) =>
+      f.text.includes("2401.01234")
+    );
+    expect(finding).toBeDefined();
+    expect(finding!.context).toBe(
+      "We build on arXiv:2401.01234 for the tokenizer."
+    );
+  });
+
+  it("ships a collapsed page excerpt for the cloud-side digest", () => {
+    const p = mount("Line one.\n\n   Line two.");
+    const sent: ScanMessage[] = [];
+    runScanCycle(
+      p,
+      registry,
+      { url: "u", title: "t" },
+      (msg) => sent.push(msg)
+    );
+    expect(sent[0]!.payload.pageExcerpt).toBe("Line one. Line two.");
+  });
 });

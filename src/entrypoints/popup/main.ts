@@ -18,6 +18,7 @@ import {
   state,
 } from "./state";
 import { setSub, paintPopup } from "./render";
+import { initAiSection } from "./ai";
 import "./keywords";
 import "./embeddings";
 import "./dev-tools";
@@ -141,3 +142,9 @@ function startAutoRefresh(): void {
 
 startAutoRefresh();
 loadTab();
+
+// ── AI section (Firebase AI Logic hybrid inference) ──────────
+// Wires the "Explain" / "Summarize page" features and the
+// offline-only toggle. Independent of the scan cycle: the AI
+// feature works off the findings the scan already produced.
+initAiSection();

@@ -26,6 +26,26 @@
 
       <section class="nx-categories" id="nx-categories"></section>
 
+      <section class="nx-ai" id="nx-ai">
+        <header class="nx-ai-header">
+          <span class="nx-ai-label">AI</span>
+          <span class="nx-ai-status" id="nx-ai-status" data-status="off">off</span>
+        </header>
+        <label class="nx-toggle-line" title="Never send anything to the cloud. Short asks run on the on-device model (Gemini Nano); the page digest is blocked.">
+          <input type="checkbox" id="nx-ai-offline" />
+          <span>Offline only</span>
+        </label>
+        <div class="nx-ai-actions">
+          <button class="nx-btn nx-btn-sm" id="nx-ai-prepare" title="Download the on-device model (Gemini Nano). Chrome requires a click before the model can be created.">
+            Prepare on-device model
+          </button>
+          <button class="nx-btn nx-btn-sm" id="nx-ai-digest" title="Sends a page excerpt to the cloud model for a summary. Long context — the on-device model can't take it.">
+            Summarize page
+          </button>
+        </div>
+        <div class="nx-ai-output" id="nx-ai-output"></div>
+      </section>
+
       <section class="nx-embeddings nx-embeddings-hidden" id="nx-embeddings">
         <header class="nx-embeddings-header">
           <span class="nx-embeddings-label">Embeddings</span>

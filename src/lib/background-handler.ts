@@ -9,6 +9,10 @@ export interface TabState {
   url: string;
   title: string;
   findings: Finding[];
+  /** First slice of the page's readable text, captured locally by
+   *  the content script. Only sent to the cloud when the user asks
+   *  for the page digest. */
+  pageExcerpt: string;
   scannedAt: number;
 }
 
@@ -109,6 +113,7 @@ export function handleMessage(
         url: pluckString(msg.payload, "url", ""),
         title: pluckString(msg.payload, "title", ""),
         findings: pluckFindings(msg.payload, "findings"),
+        pageExcerpt: pluckString(msg.payload, "pageExcerpt", ""),
         scannedAt: Date.now(),
       });
       return { sync: true, reply: { ok: true } };
@@ -120,6 +125,7 @@ export function handleMessage(
           url: "",
           title: "",
           findings: [],
+          pageExcerpt: "",
           scannedAt: 0,
         };
       return { sync: true, reply: { ok: true, state } };

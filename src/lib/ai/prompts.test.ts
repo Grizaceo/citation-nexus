@@ -1,0 +1,131 @@
+import { describe, it, expect } from "vitest";
+import {
+  buildDigestPrompt,
+  buildExplainPrompt,
+  chooseDigestMode,
+  chooseExplainMode,
+  toInferenceSource,
+  ON_DEVICE_INPUT_CHAR_LIMIT,
+  type ExplainRequest,
+} from "./prompts";
+
+function req(overrides: Partial<ExplainRequest> = {}): ExplainRequest {
+  return {
+    term: "arXiv:2401.01234",
+    label: "arXiv ID",
+    category: "citation",
+    context:
+      "Recent work on transformers (Vaswani et al., arXiv:1706.03762) shows attention scales well.",
+    ...overrides,
+  };
+}
+
+describe("buildExplainPrompt", () => {
+  it("includes the term, the label and the surrounding sentence", () => {
+    const p = buildExplainPrompt(req());
+    expect(p).toContain("arXiv:2401.01234");
+    expect(p).toContain("arXiv ID");
+    expect(p).toContain("attention scales well");
+  });
+
+  it("asks for a short, plain-prose answer", () => {
+    const p = buildExplainPrompt(req());
+    expect(p).toContain("2 to 4 sentences");
+    expect(p).toContain("Plain prose");
+  });
+
+  it("omits the sentence block when there is no context", () => {
+    const p = buildExplainPrompt(req({ context: "" }));
+    expect(p).not.toContain("It appears in this sentence");
+    expect(p).toContain("arXiv:2401.01234");
+  });
+
+  it("tells the model not to invent a title for unknown identifiers", () => {
+    const p = buildExplainPrompt(req());
+    expect(p).toContain("do not invent a specific title");
+  });
+});
+
+describe("buildDigestPrompt", () => {
+  it("carries the excerpt and the title", () => {
+    const p = buildDigestPrompt("Some page text.", "A paper about X");
+    expect(p).toContain("Some page text.");
+    expect(p).toContain("A paper about X");
+  });
+
+  it("asks for prose, not markdown", () => {
+    const p = buildDigestPrompt("text");
+    expect(p).toContain("No markdown");
+  });
+});
+
+describe("chooseExplainMode", () => {
+  it("prefers the on-device model for a short context", () => {
+    const d = chooseExplainMode(req(), { offlineOnly: false });
+    expect(d.mode).toBe("prefer_on_device");
+    expect(d.blocked).toBe(false);
+    expect(d.reason).toContain("on-device");
+  });
+
+  it("prefers the cloud model when the context is long", () => {
+    const d = chooseExplainMode(
+      req({ context: "x".repeat(ON_DEVICE_INPUT_CHAR_LIMIT + 1) }),
+      { offlineOnly: false }
+    );
+    expect(d.mode).toBe("prefer_in_cloud");
+    expect(d.reason).toContain("cloud");
+  });
+
+  it("honours offline-only mode even for long contexts", () => {
+    const d = chooseExplainMode(
+      req({ context: "x".repeat(ON_DEVICE_INPUT_CHAR_LIMIT + 1) }),
+      { offlineOnly: true }
+    );
+    expect(d.mode).toBe("only_on_device");
+    expect(d.blocked).toBe(false);
+  });
+
+  it("measures the context plus the term", () => {
+    // Exactly at the limit still fits on-device; one char over goes
+    // to the cloud.
+    const atLimit = "y".repeat(ON_DEVICE_INPUT_CHAR_LIMIT);
+    expect(
+      chooseExplainMode(req({ term: atLimit, context: "" }), {
+        offlineOnly: false,
+      }).mode
+    ).toBe("prefer_on_device");
+
+    const overLimit = "y".repeat(ON_DEVICE_INPUT_CHAR_LIMIT + 1);
+    expect(
+      chooseExplainMode(req({ term: overLimit, context: "" }), {
+        offlineOnly: false,
+      }).mode
+    ).toBe("prefer_in_cloud");
+  });
+});
+
+describe("chooseDigestMode", () => {
+  it("is cloud-only", () => {
+    const d = chooseDigestMode({ offlineOnly: false });
+    expect(d.mode).toBe("only_in_cloud");
+    expect(d.blocked).toBe(false);
+  });
+
+  it("is blocked in offline-only mode — never silently sent to the cloud", () => {
+    const d = chooseDigestMode({ offlineOnly: true });
+    expect(d.blocked).toBe(true);
+  });
+});
+
+describe("toInferenceSource", () => {
+  it("maps the SDK's enum values", () => {
+    expect(toInferenceSource("ON_DEVICE")).toBe("on-device");
+    expect(toInferenceSource("IN_CLOUD")).toBe("cloud");
+  });
+
+  it("falls back to unknown", () => {
+    expect(toInferenceSource(undefined)).toBe("unknown");
+    expect(toInferenceSource(null)).toBe("unknown");
+    expect(toInferenceSource("SOMETHING_ELSE")).toBe("unknown");
+  });
+});

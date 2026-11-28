@@ -458,3 +458,137 @@ body {
   background: var(--accent-2);
   color: #1a1a1a;
 }
+
+/* ── AI section (Firebase AI Logic hybrid inference) ───────── */
+.nx-ai {
+  margin-top: 8px;
+  padding: 7px 8px;
+  background: var(--bg-soft, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border-soft, rgba(255, 255, 255, 0.06));
+  border-radius: 6px;
+}
+.nx-ai-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.nx-ai-label {
+  font-weight: 600;
+  color: var(--fg);
+  flex-shrink: 0;
+}
+.nx-ai-status {
+  font-size: 10px;
+  color: var(--fg-mute);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  font-variant-numeric: tabular-nums;
+}
+.nx-ai-status[data-status="ready"] {
+  color: #d4a017;
+  background: rgba(212, 160, 23, 0.15);
+}
+.nx-ai-status[data-status="on-device"] {
+  color: #34a853;
+  background: rgba(52, 168, 83, 0.18);
+}
+.nx-ai-status[data-status="cloud"] {
+  color: #6a8cff;
+  background: rgba(106, 140, 255, 0.18);
+}
+.nx-ai-status[data-status="error"] {
+  color: #d93025;
+  background: rgba(217, 48, 37, 0.15);
+}
+.nx-ai-actions {
+  display: flex;
+  gap: 5px;
+  margin-top: 6px;
+}
+.nx-btn-sm {
+  font-size: 10.5px;
+  padding: 4px 6px;
+}
+.nx-ai-output {
+  margin-top: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.nx-ai-output:empty {
+  display: none;
+}
+.nx-ai-result-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.nx-ai-result-title {
+  flex: 1;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Where the answer came from. Green = ran on the device (private,
+ * offline, free). Blue = the cloud model handled it. */
+.nx-ai-badge {
+  font-size: 9px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--fg-mute);
+}
+.nx-ai-badge[data-source="on-device"] {
+  background: rgba(52, 168, 83, 0.2);
+  color: #5fcf6a;
+}
+.nx-ai-badge[data-source="cloud"] {
+  background: rgba(106, 140, 255, 0.2);
+  color: #8fa8ff;
+}
+.nx-ai-reason {
+  font-size: 10px;
+  color: var(--fg-mute);
+  margin-bottom: 4px;
+}
+.nx-ai-text {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.nx-ai-error {
+  color: #ff8a80;
+}
+.nx-ai-note {
+  color: var(--fg-mute);
+}
+/* Disabled buttons (the AI actions are off until a Firebase project
+ * is configured, or blocked by offline-only mode) should look off,
+ * not just ignore clicks. */
+.nx-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.nx-btn:disabled:hover {
+  border-color: var(--border);
+}
+.nx-mini-btn-ai {
+  border-color: rgba(106, 140, 255, 0.45);
+  color: #8fa8ff;
+}
+.nx-mini-btn-ai:hover {
+  background: rgba(106, 140, 255, 0.18);
+  border-color: var(--accent);
+  color: #b9c8ff;
+}

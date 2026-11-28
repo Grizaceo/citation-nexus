@@ -74,11 +74,39 @@ caches it). This is the same artifact the library fetches by
 default; the extension just pins the source so the user can
 audit it.
 
+### `https://generativelanguage.googleapis.com/*`
+
+The optional AI feature (Firebase AI Logic). The extension
+asks the Gemini API for an explanation of a cited term. The
+short form of the request runs on the on-device model
+(Gemini Nano, through Chrome's Prompt API) whenever the device
+has it; this host permission covers the cloud-hosted fallback
+when it does not, and the long-form "Summarize page" request.
+No request is made unless the user clicks an AI action.
+
+### `https://firebasevertexai.googleapis.com/*`
+
+The same Firebase AI Logic feature, on the Vertex AI backend
+(the alternative to the Gemini Developer API). Declared so the
+extension keeps working whichever provider the user's Firebase
+project was set up with.
+
+### `https://firebaseappcheck.googleapis.com/*`
+
+App Check token exchange. Firebase AI Logic enforces App Check
+on all projects, and the extension must prove its identity to
+the Gemini endpoint before the request is accepted.
+
+### `https://firebaseinstallations.googleapis.com/*`
+
+Firebase Installations, used by App Check to resolve the
+Firebase installation id for the web app.
+
 ## Why we are NOT using `*://*/*`
 
 The extension does not need to fetch arbitrary user content.
-Host permissions are scoped to the four endpoints above.
-This is the minimum the feature set requires.
+Host permissions are scoped to the endpoints above. This is the
+minimum the feature set requires.
 
 ## Why we are NOT using remote code
 
@@ -99,16 +127,24 @@ them in sentence-level blocks for diagonal reading.
 
 ## Data use disclosure (required field)
 
-The extension does not collect, transmit, sell, or share
-user data with any third party. All scan results stay in
+The extension does not collect, transmit, sell, or share user
+data with any third party. All scan results stay in
 chrome.storage.local on the user's device. The local Python
 bridge runs on 127.0.0.1 and only the user can call it.
 The only outbound network requests are (a) one-time model
 file downloads from huggingface.co and cdn.jsdelivr.net,
 which happen only when the user explicitly enables the
-opt-in embeddings feature, and (b) the user's own [Save]
+opt-in embeddings feature, (b) the user's own [Save]
 action which fetches a PDF from the URL the citation points
-to (e.g. arxiv.org/pdf/..., europepmc.org, etc.).
+to (e.g. arxiv.org/pdf/..., europepmc.org, etc.), and (c) the
+AI requests the user explicitly triggers: a one-sentence
+explanation of a cited term and, if the user clicks
+[Summarize page], an excerpt of the page text — sent to the
+Gemini endpoint through Firebase AI Logic. The short
+explanation runs on the on-device model (Gemini Nano) when the
+device supports it, in which case no text leaves the machine;
+an "Offline only" toggle guarantees that nothing is sent at
+all. The full privacy policy is in PRIVACY.md.
 
 ## Certification
 

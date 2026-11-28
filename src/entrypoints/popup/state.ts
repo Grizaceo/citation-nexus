@@ -55,11 +55,21 @@ export const KEYWORDS_KEY = "nx.keywords.v1";
 // flag the embeddings section is hidden and the dropdown is reset
 // to "off" so a future opt-in starts clean.
 export const EMBEDDINGS_ENABLED_KEY = "nx.embeddings.enabled.v1";
+// Offline-only mode for the AI feature. When true, the popup never
+// issues a request that could reach the cloud: short asks run on the
+// on-device model (Gemini Nano) and the cloud-only features (the
+// page digest) are refused instead of silently falling back. The
+// flag lives in chrome.storage.local so it survives popup closes.
+export const AI_OFFLINE_KEY = "nx.ai.offline.v1";
 
 export interface TabState {
   url: string;
   title: string;
   findings: Finding[];
+  /** First slice of the page's readable text, captured locally by
+   *  the content script. Only sent to the cloud when the user asks
+   *  for the page digest. */
+  pageExcerpt: string;
   scannedAt: number;
 }
 

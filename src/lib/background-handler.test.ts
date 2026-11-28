@@ -95,6 +95,7 @@ describe("handleMessage — GET_TAB_CITATIONS", () => {
       url: "u",
       title: "t",
       findings: [sampleFinding(0, 1)],
+      pageExcerpt: "",
       scannedAt: 100,
     });
     const { reply } = handleMessage(
@@ -126,6 +127,7 @@ describe("handleMessage — COPY_FINDING", () => {
       url: "",
       title: "",
       findings: [sampleFinding(10, 20, "Transformer")],
+      pageExcerpt: "",
       scannedAt: 0,
     });
     const { sync, reply } = handleMessage(
@@ -144,6 +146,7 @@ describe("handleMessage — COPY_FINDING", () => {
       url: "",
       title: "",
       findings: [sampleFinding(10, 20)],
+      pageExcerpt: "",
       scannedAt: 0,
     });
     const { reply } = handleMessage(

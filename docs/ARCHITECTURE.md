@@ -72,6 +72,43 @@ exists to expose the same data over a CLI-friendly JSON API.
   `wxt-plugins/transformers-wasm.ts`); the opt-in only gates the
   runtime load + service-worker memory cost. The persisted
   flag is `nx.embeddings.enabled.v1` in `chrome.storage.local`.
+- **AI section** (`popup/ai.ts`): the hybrid Firebase AI Logic
+  features. The findings list dispatches an `nx:explain` DOM
+  event; this module listens for it, runs the request, and renders
+  the answer with an `on-device` / `cloud` badge. The section is
+  independent of the scan cycle and degrades to "not configured"
+  when no Firebase project is set up.
+
+### AI layer (`src/lib/ai/`)
+
+- `prompts.ts` — pure module: builds the prompts and decides the
+  inference mode (`prefer_on_device` / `only_on_device` /
+  `prefer_in_cloud` / `only_in_cloud`). No Firebase import, no
+  DOM — this is where the product decision lives, and where the
+  unit tests point.
+- `client.ts` — `HybridAiClient`, the request path: pick the mode,
+  issue the prompt, read back `inferenceSource`. The Firebase SDK
+  sits behind the `AiDeps` seam, so the tests use a fake.
+- `firebase.ts` — the only file that imports `firebase/ai`.
+  Initializes the Firebase app, App Check (debug provider or
+  reCAPTCHA Enterprise), and caches one `GenerativeModel` per
+  inference mode.
+- `config.ts` — resolves the Firebase config from a
+  `chrome.storage.local` override (Options page) or from
+  build-time `VITE_FIREBASE_*` env vars.
+
+The AI calls run in the **popup page**, not the service worker:
+Chrome's Prompt API requires a user gesture before the on-device
+model can be created, and the popup's buttons are that gesture.
+
+### Scanner context (`src/lib/content-runner.ts`)
+
+The content script ships, next to each finding, the **sentence the
+match was found in** (`context`) and an excerpt of the page text
+(`pageExcerpt`). The sentence is what makes an explanation useful
+("what is this reference and why does it matter *here*"); the
+excerpt feeds the cloud-side page digest. Both are computed
+before the highlighter rewrites the DOM.
 
 ### Options (`src/entrypoints/options/`)
 
@@ -115,14 +152,25 @@ exists to expose the same data over a CLI-friendly JSON API.
 - All pattern matching happens in the page context (the content script).
 - The bridge is loopback-only; no remote network exposure.
 - The native host only forwards to the same loopback bridge.
-- The extension never makes external HTTP calls on its own.
+- The extension makes no external HTTP calls on its own. The only
+  outbound traffic is (a) the opt-in embeddings model download and
+  (b) the Firebase AI Logic requests the user explicitly triggers —
+  see `PRIVACY.md` for the exact split between what stays on the
+  device (on-device explanations) and what goes to the cloud
+  (page digest, and the fallback when the device has no on-device
+  model).
 
 ## Permissions
 
 - `storage`, `activeTab`, `clipboardWrite`, `scripting`, `nativeMessaging`.
 - Host permissions: `127.0.0.1:3002/*` and `localhost:3002/*` (the local
-  bridge only). All other API hosts were dropped — the extension never
-  makes remote HTTP calls.
+  bridge only), the Hugging Face CDN + JSDelivr (the opt-in
+  embeddings model), and the Firebase AI Logic endpoints
+  (`generativelanguage.googleapis.com`, `firebasevertexai.googleapis.com`,
+  `firebaseappcheck.googleapis.com`, `firebaseinstallations.googleapis.com`).
+  The on-device path talks to Chrome's Prompt API, not to any of
+  these — so with "Offline only" turned on, no AI request leaves the
+  machine.
 
 ## Local file download
 

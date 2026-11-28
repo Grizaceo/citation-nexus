@@ -5,6 +5,83 @@ is loosely based on [Keep a Changelog](https://keepachangelog.com/), and
 the version scheme follows `MAJOR.MINOR.PATCH.MICRO` (4-digit semver)
 to align with the gstack-ship release workflow.
 
+## [0.3.0.0] - 2026-11-28
+
+The hybrid AI release. The scanner, the pattern registry and the
+local bridge are unchanged; what is new is an AI layer built on
+**Firebase AI Logic hybrid inference** that explains a citation *in
+the sentence it was found in* — on-device first (Gemini Nano via
+Chrome's Prompt API), cloud fallback, with a badge that says which
+one actually handled the request.
+
+### Added
+
+- **Hybrid AI features in the popup.**
+  - **[Explain]** — a per-finding action that asks the model to
+    explain the cited term in the context of the sentence it was
+    found in. The request is issued with
+    `InferenceMode.PREFER_ON_DEVICE`, so it runs on Gemini Nano
+    when the device has it (no network, no cost, works offline)
+    and falls back to the cloud-hosted Gemini model when it does
+    not. The answer is labelled **on-device** or **cloud** from the
+    SDK's own `inferenceSource`.
+  - **[Summarize page]** — a digest of the page's readable text.
+    Deliberately cloud-only: the on-device model caps at 9,216
+    input tokens and is single-turn, so this is the request the
+    cloud exists for.
+  - **[Offline only]** toggle — when on, nothing may leave the
+    device: [Explain] is forced to on-device-only (and fails
+    loudly when the device has no local model) and [Summarize
+    page] is disabled rather than silently falling back to the
+    cloud.
+  - **[Prepare on-device model]** — warms Gemini Nano from a click
+    (Chrome requires a user gesture before the on-device model may
+    be created).
+- **New AI layer (`src/lib/ai/`).**
+  - `prompts.ts` — prompt building + the routing policy. Pure
+    module: no Firebase import, no DOM. This is where the product
+    decision (what runs where) lives, and it is fully unit-tested.
+  - `client.ts` — `HybridAiClient`, with the Firebase SDK behind a
+    dependency-injection seam so the tests never touch the network.
+  - `firebase.ts` — the only file that imports `firebase/ai`:
+    Firebase app init, App Check (debug provider or reCAPTCHA
+    Enterprise), one cached `GenerativeModel` per inference mode.
+  - `config.ts` — resolves the Firebase config from a
+    `chrome.storage.local` override (Options page) or from
+    build-time `VITE_FIREBASE_*` env vars.
+- **Options page: Firebase web config field.** Paste the config
+  JSON to enable the AI features without a rebuild. It is stored
+  locally in `chrome.storage.local` and never leaves the browser.
+- **Scanner context.** The content script now ships the sentence
+  each finding was found in (`context`) plus a whitespace-collapsed
+  page excerpt, so the model answers about the prose the reader is
+  actually looking at.
+- **`docs/HACKATHON.md`** — the #BuildHybridAI submission
+  playbook: Firebase setup, the demo script, the video script and
+  the submission description.
+- `.env.example` — the build-time Firebase configuration template.
+
+### Changed
+
+- The manifest declares the Firebase AI Logic host permissions
+  (`generativelanguage.googleapis.com`, `firebasevertexai.googleapis.com`,
+  `firebaseappcheck.googleapis.com`, `firebaseinstallations.googleapis.com`)
+  alongside the existing local-bridge and model-CDN ones.
+- `PRIVACY.md` documents exactly what the AI features send to the
+  cloud, what stays on the device, and what the offline-only
+  guarantee covers. The previous "never sends page content to a
+  remote server" claim no longer applies to the AI feature — it
+  now applies to the rest of the extension.
+- The findings list renders an **[Explain]** action per row.
+
+### Notes
+
+- The AI features stay disabled until a Firebase config is present
+  (Options page or `VITE_FIREBASE_*` env vars). The scanner, the
+  popup and the bridge are unaffected.
+- The App Check **debug token** is a secret: it is never committed
+  to the repository (`.env*` is gitignored).
+
 ## [0.2.0.0] - 2026-06-13
 
 The "v2" release. Closes the v1 source-detection gaps, adds the
