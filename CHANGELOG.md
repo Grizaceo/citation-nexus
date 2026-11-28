@@ -49,6 +49,8 @@ one actually handled the request.
   - `config.ts` — resolves the Firebase config from a
     `chrome.storage.local` override (Options page) or from
     build-time `VITE_FIREBASE_*` env vars.
+  - `status.ts` — maps the SDK's `inferenceSource` to the popup's
+    status chip. Pure module, so the mapping is unit-tested.
 - **Options page: Firebase web config field.** Paste the config
   JSON to enable the AI features without a rebuild. It is stored
   locally in `chrome.storage.local` and never leaves the browser.
@@ -63,16 +65,64 @@ one actually handled the request.
 
 ### Changed
 
-- The manifest declares the Firebase AI Logic host permissions
-  (`generativelanguage.googleapis.com`, `firebasevertexai.googleapis.com`,
-  `firebaseappcheck.googleapis.com`, `firebaseinstallations.googleapis.com`)
-  alongside the existing local-bridge and model-CDN ones.
+- The manifest declares only the host permissions the extension
+  actually contacts: `firebasevertexai.googleapis.com` (the Gemini
+  endpoint — in `@firebase/ai` 3.x it is the default domain for
+  *both* backends), `content-firebaseappcheck.googleapis.com` (the
+  App Check token exchange — note the `content-` prefix) and
+  `www.google.com` (the reCAPTCHA Enterprise script used by the
+  production App Check provider), alongside the existing
+  local-bridge and model-CDN ones.
 - `PRIVACY.md` documents exactly what the AI features send to the
   cloud, what stays on the device, and what the offline-only
   guarantee covers. The previous "never sends page content to a
   remote server" claim no longer applies to the AI feature — it
   now applies to the rest of the extension.
 - The findings list renders an **[Explain]** action per row.
+- **[Explain]** now also sends the page title. The prompt builder
+  already had a slot for it; the popup never filled it in.
+
+### Fixed
+
+- **The status chip claimed "on-device" for answers the SDK did not
+  attribute.** Every source that was not "cloud" was painted as
+  "on-device" — including "unknown", i.e. the case where the SDK
+  reported no source at all. That is the one claim the chip must
+  not get wrong, since "on-device" tells the user their text never
+  left the machine. The mapping now lives in `src/lib/ai/status.ts`
+  (pure, unit-tested) and reports "source unknown" on a neutral
+  chip instead. The page digest, which hard-coded "cloud", follows
+  the same rule.
+- **The on-device download could lose its user activation.** The
+  "Prepare on-device model" click awaited a cold Firebase
+  start-up (config read, app init, App Check) before calling
+  `initializeDeviceModel()`, and Chrome's Prompt API refuses that
+  call outside a fresh user gesture — the symptom reads like
+  "this device has no Gemini Nano" rather than the race it was.
+  The client is now built when the popup opens, so the click goes
+  straight to the model download.
+- **The AI context was unbounded.** The sentence shipped with each
+  finding was whatever the sentence splitter produced, which can
+  be thousands of characters (minified markup in a `<p>`, a runaway
+  caption). The context is now cut to a ~500-character window
+  centred on the match — it is the one piece of page prose that can
+  reach the cloud when the SDK falls back, so it is bounded where it
+  is produced.
+- **The page excerpt could start with JavaScript.** `textContent`
+  concatenated `<script>` and `<style>` bodies into the excerpt,
+  so on a page whose `<head>` carries an inline bundle the first
+  8k of the "page text" was source code. The excerpt now skips
+  `script`, `style`, `noscript` and `template` subtrees.
+- **The host permissions did not match the code.** The manifest
+  declared `generativelanguage.googleapis.com` and
+  `firebaseinstallations.googleapis.com` (never contacted) and
+  `firebaseappcheck.googleapis.com` (not the host this SDK version
+  calls), while missing `content-firebaseappcheck.googleapis.com`
+  and `www.google.com`. Each host is now confirmed by grepping the
+  built bundle for the literal hostname.
+- **PRIVACY.md** pinned itself to `v0.2.0.0` while the release is
+  `v0.3.0.0`, and its list of host permissions did not match the
+  manifest.
 
 ### Notes
 
@@ -81,6 +131,9 @@ one actually handled the request.
   popup and the bridge are unaffected.
 - The App Check **debug token** is a secret: it is never committed
   to the repository (`.env*` is gitignored).
+- Test suite: 341 vitest tests (24 files), 16 bridge tests, 13
+  native-host tests, and a goldset of 24 patterns at macro F1
+  1.000. The README and this changelog cite those numbers.
 
 ## [0.2.0.0] - 2026-06-13
 
@@ -219,7 +272,7 @@ and the text-body capture (with `vN`) collapse to one dedup group.
   rank as the representative and the rest as suppressed mentions.
   paintPopup renders one row per group with a `× N` badge when
   N > 1 and the stat label "X unique · Y mentions" when Y > X.
-  11 unit tests cover the edge cases.
+  14 unit tests cover the edge cases.
 
 ### Fixed
 

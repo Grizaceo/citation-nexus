@@ -35,14 +35,17 @@ of *why this reference matters here*.
 
 The badge next to every answer says **on-device** or **cloud** —
 that is the demo's proof that the hybrid routing is real and not
-a claim in the README.
+a claim in the README. (If the SDK reports no source at all, the
+badge says "source unknown" rather than guessing — a badge that
+claims "on-device" when the answer may have come from the cloud is
+worse than no badge at all.)
 
 Why this fits the challenge's judging criteria:
 
 - *Technological implementation* — one Firebase AI Logic SDK call
   site, two inference modes, an explicit mode badge, and an
   offline-only guarantee.
-- *Design* — a mature, tested extension (319 unit + integration
+- *Design* — a mature, tested extension (341 unit + integration
   tests, CI, goldset) rather than a one-off demo.
 - *Potential impact* — researchers reading papers; the citation
   graph and the prose around it are exactly what an on-device

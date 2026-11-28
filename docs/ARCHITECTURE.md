@@ -93,6 +93,10 @@ exists to expose the same data over a CLI-friendly JSON API.
   Initializes the Firebase app, App Check (debug provider or
   reCAPTCHA Enterprise), and caches one `GenerativeModel` per
   inference mode.
+- `status.ts` — pure module: maps the SDK's `inferenceSource` to the
+  popup's status chip (`on-device` / `cloud` / `ready` + "source
+  unknown"). Lives outside the popup because the popup module is
+  DOM-bound and therefore not unit-testable.
 - `config.ts` — resolves the Firebase config from a
   `chrome.storage.local` override (Options page) or from
   build-time `VITE_FIREBASE_*` env vars.
@@ -100,6 +104,10 @@ exists to expose the same data over a CLI-friendly JSON API.
 The AI calls run in the **popup page**, not the service worker:
 Chrome's Prompt API requires a user gesture before the on-device
 model can be created, and the popup's buttons are that gesture.
+Because a user activation expires after a few seconds, the popup
+builds the Firebase client when it *opens* rather than on the click —
+otherwise the cold start-up would consume the gesture the model
+download needs.
 
 ### Scanner context (`src/lib/content-runner.ts`)
 
@@ -109,6 +117,33 @@ match was found in** (`context`) and an excerpt of the page text
 ("what is this reference and why does it matter *here*"); the
 excerpt feeds the cloud-side page digest. Both are computed
 before the highlighter rewrites the DOM.
+
+Two bounds are applied at the source, not at the consumer:
+
+- `context` is cut to a ~500-character window **centred on the
+  match** (word boundaries respected, trimmed ends marked with an
+  ellipsis). The context is the one piece of page prose that can
+  reach the cloud — when Gemini Nano is unavailable the SDK falls
+  back to the cloud model — so its size is bounded where it is
+  produced. A single "sentence" can be arbitrarily long (minified
+  markup in a `<p>`, a runaway caption), and the bound is what keeps
+  an [Explain] click from turning into a page upload.
+- `pageExcerpt` skips `script`, `style`, `noscript` and `template`
+  subtrees. `textContent` would otherwise concatenate a `<script>`
+  body into the excerpt: on a page whose `<head>` carries an inline
+  bundle, the first 8k of the "page text" would be JavaScript.
+
+What actually leaves the device:
+
+| Field | Computed | Leaves the device |
+|---|---|---|
+| `context` | every scan, locally | only on [Explain], and only if the SDK falls back to the cloud |
+| `pageExcerpt` | every scan, locally | only on [Summarize page] (cloud-only by design) |
+| page title | every scan, locally | with either AI request |
+
+The excerpt is recomputed on each scan and kept in memory per tab;
+it is never written to `chrome.storage.local` and is never sent in
+offline-only mode (the button is disabled there).
 
 ### Options (`src/entrypoints/options/`)
 
@@ -166,8 +201,16 @@ before the highlighter rewrites the DOM.
 - Host permissions: `127.0.0.1:3002/*` and `localhost:3002/*` (the local
   bridge only), the Hugging Face CDN + JSDelivr (the opt-in
   embeddings model), and the Firebase AI Logic endpoints
-  (`generativelanguage.googleapis.com`, `firebasevertexai.googleapis.com`,
-  `firebaseappcheck.googleapis.com`, `firebaseinstallations.googleapis.com`).
+  (`firebasevertexai.googleapis.com` — the Gemini endpoint, which in
+  `@firebase/ai` 3.x is the default domain for both backends —
+  `content-firebaseappcheck.googleapis.com` — the App Check token
+  exchange — and `www.google.com` — the reCAPTCHA Enterprise script
+  used by the production App Check provider).
+  Each of those was confirmed by grepping the built bundle for the
+  literal hostname; hosts the SDK never contacts (such as
+  `generativelanguage.googleapis.com` and
+  `firebaseinstallations.googleapis.com`) are deliberately not
+  declared.
   The on-device path talks to Chrome's Prompt API, not to any of
   these — so with "Offline only" turned on, no AI request leaves the
   machine.

@@ -18,11 +18,11 @@ permissions that warrant a public explanation.
   extension icon (to show the popup for that tab). This is
   the standard `activeTab` behavior; the URL is not stored
   or transmitted.
-- **For the AI features only:** the sentence a cited term was
-  found in (one sentence, not the whole page), and — only when
-  the user clicks [Summarize page] — the first ~8,000
-  characters of the page's readable text. See "AI and the
-  cloud" below.
+- **For the AI features only:** the term being explained, the single
+  sentence it was found in (capped at ~500 characters), and the
+  page's title — and, only when the user clicks [Summarize page],
+  the first ~8,000 characters of the page's readable text. See "AI
+  and the cloud" below.
 
 ## What the extension writes
 
@@ -77,22 +77,46 @@ project, and every request it makes is triggered by a click.
 Two features, with deliberately different privacy profiles:
 
 - **[Explain]** — explains one cited term *in the sentence it was
-  found in*. The request is sent to the **on-device model**
-  (Gemini Nano, running locally through Chrome's Prompt API)
-  whenever the device has it: in that case the sentence never
-  leaves the machine, the request is free, and it works offline.
-  When the device has no on-device model, the Firebase AI Logic
-  SDK falls back to the **cloud-hosted Gemini model**, and the
-  sentence is then sent to Google's servers (through the
-  Firebase AI Logic endpoint). The popup always shows a badge
-  saying which of the two actually handled the request.
+  found in*. The request carries three things: the term itself
+  (e.g. `arXiv:2401.01234`), the label and category the scanner
+  matched it as, the **single sentence it was found in**, and the
+  page's title. The sentence is bounded: the scanner cuts it to a
+  ~500-character window centred on the match, so a pathological
+  "sentence" (minified markup in a `<p>`, a runaway caption) cannot
+  turn an [Explain] click into a page upload.
+
+  The request is issued with `InferenceMode.PREFER_ON_DEVICE`, so it
+  runs on the **on-device model** (Gemini Nano, running locally
+  through Chrome's Prompt API) whenever the device has it: in that
+  case none of the above leaves the machine, the request is free,
+  and it works offline. When the device has no on-device model, the
+  Firebase AI Logic SDK falls back to the **cloud-hosted Gemini
+  model**, and the term, the sentence and the title are then sent
+  to Google's servers (through the Firebase AI Logic endpoint). The
+  popup always shows a badge saying which of the two actually
+  handled the request — and if the SDK does not report a source, the
+  badge says "source unknown" rather than guessing that the answer
+  was produced locally.
+
+  A context longer than 1,500 characters would be routed to the
+  cloud first instead of on-device. Because the scanner caps the
+  context at ~500 characters, that does not happen for scanned
+  pages; the rule remains as a guard for any other caller.
 
 - **[Summarize page]** — asks the **cloud-hosted model** for a
   digest of the page. This is a long-context request, which the
   on-device model cannot handle, so it always goes to the cloud.
   The user clicks the button explicitly; the extension then
   sends an excerpt of the page's readable text (up to ~8,000
-  characters, whitespace-collapsed) to the Gemini endpoint.
+  characters, whitespace-collapsed, with `script`, `style`,
+  `noscript` and `template` content excluded) plus the page
+  title to the Gemini endpoint.
+
+  The excerpt is computed locally, in the content script, on every
+  scan, and is kept in memory for the tab. It is never written to
+  `chrome.storage.local`, and it is never sent anywhere except by
+  this button — in particular, it is never sent in offline-only
+  mode, where the button is disabled.
 
 - **[Offline only]** — a toggle that switches the extension into
   a mode where nothing may leave the device: [Explain] runs
@@ -148,10 +172,10 @@ and the cloud":
 - It does not contact any server other than the host
   permissions in the manifest (`127.0.0.1:3002`,
   `localhost:3002`, `huggingface.co`, `cdn.jsdelivr.net`,
-  `generativelanguage.googleapis.com`,
-  `firebasevertexai.googleapis.com`,
-  `firebaseappcheck.googleapis.com`,
-  `firebaseinstallations.googleapis.com`).
+  `firebasevertexai.googleapis.com` — the Gemini endpoint,
+  `content-firebaseappcheck.googleapis.com` — the App Check
+  token exchange — and `www.google.com` — the reCAPTCHA
+  Enterprise script used by the production App Check provider).
 - It does not read clipboard, history, bookmarks, or any
   storage outside `chrome.storage.local`.
 - It does not modify page content other than the visual
@@ -168,7 +192,7 @@ concepts) is general-audience, not directed at minors.
 
 Material changes will be committed to the public repository
 with a clear changelog entry. The current version is pinned
-to the `v0.2.0.0` release.
+to the `v0.3.0.0` release.
 
 ## Contact
 

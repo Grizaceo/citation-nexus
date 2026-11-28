@@ -77,7 +77,9 @@ hybrid inference**, and the routing is the point:
 
 Every answer carries a badge — **on-device** or **cloud** — taken
 from the SDK's own `inferenceSource`, so the routing is visible
-rather than claimed.
+rather than claimed. When the SDK doesn't report a source the badge
+says "source unknown"; it never guesses "on-device", because that
+would claim the page text stayed on the machine when it may not have.
 
 Setup (needs a Firebase project — see
 [`docs/HACKATHON.md`](docs/HACKATHON.md) for the full walkthrough):
@@ -110,6 +112,17 @@ npm install
 npm run build        # → .output/chrome-mv3
 ```
 
+> **If `npm install` fails while building `sharp`:** `sharp` is a
+> transitive dependency of WXT, and its installer prefers a
+> system-wide libvips when it finds one. On machines with libvips
+> installed (Arch, Fedora, Debian with `libvips-dev`), the installer
+> then tries to compile sharp from source and fails. The prebuilt
+> binary works fine — tell sharp to ignore the system one:
+>
+> ```bash
+> SHARP_IGNORE_GLOBAL_LIBVIPS=1 npm install
+> ```
+
 Then in Chrome: `chrome://extensions` → enable Developer mode → "Load
 unpacked" → select `.output/chrome-mv3`. Open
 [`demo/demo.html`](demo/demo.html) to see the highlighter on a curated
@@ -128,9 +141,9 @@ nexus-bridge --port 3002
 ### Tests
 
 ```bash
-npm test              # vitest: 220 unit + integration tests
+npm test              # vitest: 341 unit + integration tests
 cd bridge && pytest   # bridge API + protocol tests (16)
-cd ../agent && python3 -m pytest tests/   # native host tests (11)
+cd ../agent && python3 -m pytest tests/   # native host tests (13)
 ```
 
 CI runs 4 jobs in parallel: `typescript`, `bridge`, `goldset`, `native-host`.
