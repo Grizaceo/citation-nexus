@@ -3,9 +3,10 @@ import { AiError, HybridAiClient, classifyAiError, type AiDeps, type ModelHandle
 import type { RouteMode } from "./prompts";
 
 /** Fake model that records the prompts it was asked and the mode it
- *  was created with, and answers with a canned inference source. */
+ *  was created with, and answers with a canned inference source.
+ *  `source: null` simulates an SDK that reports no inferenceSource. */
 function fakeDeps(opts: {
-  source?: "ON_DEVICE" | "IN_CLOUD";
+  source?: "on_device" | "in_cloud" | "ON_DEVICE" | "IN_CLOUD" | null;
   text?: string;
   fail?: Error;
   modes?: RouteMode[];
@@ -24,7 +25,7 @@ function fakeDeps(opts: {
           prompts.push(prompt);
           return {
             text: opts.text ?? "an explanation",
-            inferenceSource: opts.source ?? "ON_DEVICE",
+            inferenceSource: opts.source === undefined ? "on_device" : opts.source,
           };
         },
       };
@@ -42,7 +43,7 @@ const request = {
 
 describe("HybridAiClient.explain", () => {
   it("issues the request in the on-device-first mode for a short context", async () => {
-    const { deps, modes } = fakeDeps({ source: "ON_DEVICE" });
+    const { deps, modes } = fakeDeps({ source: "on_device" });
     const client = new HybridAiClient(deps);
     const result = await client.explain(request, { offlineOnly: false });
     expect(modes[0]).toBe("prefer_on_device");
@@ -52,10 +53,29 @@ describe("HybridAiClient.explain", () => {
   });
 
   it("reports the cloud when the SDK fell back", async () => {
-    const { deps } = fakeDeps({ source: "IN_CLOUD" });
+    const { deps } = fakeDeps({ source: "in_cloud" });
     const client = new HybridAiClient(deps);
     const result = await client.explain(request, { offlineOnly: false });
     expect(result.source).toBe("cloud");
+  });
+
+  it("still understands the uppercase enum names from the docs", async () => {
+    const onDevice = new HybridAiClient(fakeDeps({ source: "ON_DEVICE" }).deps);
+    expect((await onDevice.explain(request, { offlineOnly: false })).source).toBe(
+      "on-device"
+    );
+    const cloud = new HybridAiClient(fakeDeps({ source: "IN_CLOUD" }).deps);
+    expect((await cloud.explain(request, { offlineOnly: false })).source).toBe(
+      "cloud"
+    );
+  });
+
+  it("reports 'unknown' — never a guess — when the SDK gives no inferenceSource", async () => {
+    const { deps } = fakeDeps({ source: null });
+    const client = new HybridAiClient(deps);
+    const result = await client.explain(request, { offlineOnly: false });
+    expect(result.source).toBe("unknown");
+    expect(result.text).toBe("an explanation");
   });
 
   it("sends the prompt built from the request", async () => {
@@ -71,10 +91,24 @@ describe("HybridAiClient.explain", () => {
     const client = new HybridAiClient(deps);
     await client.explain(request, { offlineOnly: true });
     expect(modes[0]).toBe("only_on_device");
+    expect(modes).not.toContain("prefer_in_cloud");
+    expect(modes).not.toContain("only_in_cloud");
+  });
+
+  it("does not retry in the cloud when on-device fails in offline-only mode", async () => {
+    const { deps, modes } = fakeDeps({
+      fail: new Error("on-device model not available"),
+    });
+    const client = new HybridAiClient(deps);
+    await expect(
+      client.explain(request, { offlineOnly: true })
+    ).rejects.toBeInstanceOf(AiError);
+    // Exactly one model was created, and it was the on-device-only one.
+    expect(modes).toEqual(["only_on_device"]);
   });
 
   it("routes a long context to the cloud", async () => {
-    const { deps, modes } = fakeDeps({ source: "IN_CLOUD" });
+    const { deps, modes } = fakeDeps({ source: "in_cloud" });
     const client = new HybridAiClient(deps);
     await client.explain(
       { ...request, context: "x".repeat(2000) },
@@ -86,7 +120,7 @@ describe("HybridAiClient.explain", () => {
 
 describe("HybridAiClient.digest", () => {
   it("is cloud-only", async () => {
-    const { deps, modes } = fakeDeps({ source: "IN_CLOUD" });
+    const { deps, modes } = fakeDeps({ source: "in_cloud" });
     const client = new HybridAiClient(deps);
     const result = await client.digest("page text", "Title", {
       offlineOnly: false,
@@ -96,13 +130,14 @@ describe("HybridAiClient.digest", () => {
   });
 
   it("refuses to run in offline-only mode", async () => {
-    const { deps, prompts } = fakeDeps();
+    const { deps, prompts, modes } = fakeDeps();
     const client = new HybridAiClient(deps);
     await expect(
       client.digest("page text", "Title", { offlineOnly: true })
     ).rejects.toBeInstanceOf(AiError);
-    // Nothing was sent.
+    // Nothing was sent, and no model was even created.
     expect(prompts).toHaveLength(0);
+    expect(modes).toHaveLength(0);
   });
 });
 
