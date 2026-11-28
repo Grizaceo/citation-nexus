@@ -13,7 +13,12 @@ __pycache__/
 *.egg-info/
 build/
 .coverage
-.env
-.env.local
+# Environment files. The App Check debug token lives in one of
+# these and must never be committed, so the rule is a glob rather
+# than the two names Vite happens to use by default -- `.env.local`,
+# `.env.production`, `.env.development.local` and friends are all
+# covered. `.env.example` is the template and stays tracked.
+.env*
+!.env.example
 # Bridge test fixtures (written by pytest into a tmp vault root)
 bridge/tests/.tmp_vault/
