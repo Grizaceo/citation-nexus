@@ -185,13 +185,17 @@ export function chooseDigestMode(opts: RoutingOptions): RoutingDecision {
 /**
  * Map the SDK's `inferenceSource` to our own vocabulary.
  *
- * The SDK reports "ON_DEVICE" / "IN_CLOUD" on the response (JS SDK
- * v12.5.0+). Anything else (older SDK, cloud-only path) is
- * "unknown" — we still show the text, we just can't claim where it
- * came from.
+ * The SDK reports the source on the response (JS SDK v12.5.0+). The
+ * docs name the enum in uppercase ("ON_DEVICE" / "IN_CLOUD") but the
+ * shipped bundle uses lowercase ("on_device" / "in_cloud"), so we
+ * normalize case and separators before comparing. Anything else
+ * (older SDK, missing field) is "unknown" — we still show the text,
+ * we just never claim where it came from.
  */
 export function toInferenceSource(raw?: string | null): InferenceSource {
-  if (raw === "ON_DEVICE") return "on-device";
-  if (raw === "IN_CLOUD") return "cloud";
+  if (typeof raw !== "string") return "unknown";
+  const norm = raw.trim().toLowerCase().replace(/[-\s]+/g, "_");
+  if (norm === "on_device") return "on-device";
+  if (norm === "in_cloud") return "cloud";
   return "unknown";
 }
