@@ -338,8 +338,34 @@ export function initAiSection(): void {
     }
   });
 
-  void loadOffline();
-  void loadConfigStatus();
+  // Prewarm the Firebase client.
+  //
+  // Chrome's Prompt API requires `initializeDeviceModel()` to run
+  // within a user gesture, and a user activation expires after a
+  // few seconds. If the "Prepare on-device model" click had to
+  // await a cold Firebase start-up (reading the config from
+  // storage, spinning up the app, initializing App Check), the
+  // activation would be gone by the time the model was created and
+  // the download would be refused.
+  //
+  // Building the client when the popup opens moves that work off
+  // the click path: by the time the user presses the button, the
+  // client is already resolved and the click goes straight to
+  // initializeDeviceModel(). A failure here is not fatal — the
+  // config may simply not be set yet, and the "not configured"
+  // chip covers that case.
+  void getClient().catch(() => {
+    /* handled by loadConfigStatus() */
+  });
+
+  // The offline-only flag decides whether the cloud-side features
+  // are usable, so it must be applied before any button is enabled:
+  // otherwise the digest button could be briefly clickable in
+  // offline-only mode.
+  void (async () => {
+    await loadOffline();
+    await loadConfigStatus();
+  })();
 }
 
 /** Show whether the AI feature can run at all. */
