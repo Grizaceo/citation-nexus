@@ -39,6 +39,7 @@ import {
   type NexusFirebaseConfig,
 } from "@/lib/ai/config";
 import { createFirebaseDeps } from "@/lib/ai/firebase";
+import { statusForSource, type StatusKind } from "@/lib/ai/status";
 import { AI_OFFLINE_KEY, MSG, type TabState } from "./state";
 
 /** Detail carried by the "nx:explain" event the findings list fires. */
@@ -67,12 +68,21 @@ let configPromise: Promise<NexusFirebaseConfig | null> | null = null;
 let offlineOnly = false;
 
 // ── Status chip ───────────────────────────────────────────────
-type StatusKind = "off" | "ready" | "on-device" | "cloud" | "error";
+// The chip's states are defined in @/lib/ai/status (pure, unit-
+// tested); this module only paints them.
 
 function paintStatus(kind: StatusKind, text: string): void {
   if (!STATUS_EL) return;
   STATUS_EL.dataset.status = kind;
   STATUS_EL.textContent = text;
+}
+
+/** Paint the chip for a finished request. The source decides the
+ *  state: "unknown" must never be shown as "on-device", because
+ *  that would claim the text stayed local when it may not have. */
+function paintSourceStatus(result: AiResult): void {
+  const { kind, text } = statusForSource(result.source);
+  paintStatus(kind, text);
 }
 
 // ── Output area ──────────────────────────────────────────────
@@ -185,7 +195,7 @@ async function handleExplain(detail: ExplainDetail): Promise<void> {
       },
       { offlineOnly }
     );
-    paintStatus(result.source === "cloud" ? "cloud" : "on-device", result.source);
+    paintSourceStatus(result);
     renderResult(detail.term, result);
   } catch (err) {
     const e = err instanceof AiError ? err : new AiError(String(err), "unknown");
@@ -222,7 +232,9 @@ async function handleDigest(): Promise<void> {
       tabState.title,
       { offlineOnly }
     );
-    paintStatus("cloud", "cloud");
+    // The digest is cloud-only by design, but the chip reports what
+    // the SDK actually did — same rule as the explain path.
+    paintSourceStatus(result);
     renderResult("Page digest", result);
   } catch (err) {
     const e = err instanceof AiError ? err : new AiError(String(err), "unknown");
