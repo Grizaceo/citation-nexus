@@ -118,6 +118,35 @@ SDK falls back to the cloud and the badge says **cloud**. That is
 correct behaviour, not a failure — but for the video, show the
 on-device path, because that is the point of the challenge.
 
+#### Linux notes (verified on Arch/Omarchy, Chromium 158)
+
+Gemini Nano *does* run on Linux Chrome — the Prompt API docs list
+Linux as supported. Two gotchas we hit and solved:
+
+1. **Use branded Google Chrome, not distro Chromium.** Chromium
+   ships the feature code but the on-device model service crashes
+   (SIGTRAP) when creating a session even with the right flags.
+   Google Chrome stable works out of the box.
+2. **Profile volume needs ~20 GB free.** The model manifest
+   refuses to install below that. If your `$HOME` is small, point
+   `--user-data-dir` at a bigger disk — `/tmp` on a tmpfs system
+   will silently fail this check.
+3. **GPU path needs free VRAM; CPU path always works.** Chrome
+   picks a GPU backend when a Vulkan adapter is available. On a
+   busy GPU it fails with `VK_ERROR_OUT_OF_DEVICE_MEMORY`; force
+   the CPU backend instead:
+
+   ```bash
+   google-chrome --enable-features=OnDeviceModelForceCpuBackend,OnDeviceModelCpuBackend ...
+   ```
+
+   The CPU variant is a separate ~4 GB download and inference is
+   slower, but it is fully local. `chrome://on-device-internals`
+   (enable debug pages via `chrome://chrome-urls` first) shows
+   manifest criteria, per-asset state, and per-use-case
+   availability — invaluable when `LanguageModel.availability()`
+   returns `"unavailable"` and you need to know why.
+
 ## Submission checklist
 
 - [ ] Public repo with an **open source license file** visible in
