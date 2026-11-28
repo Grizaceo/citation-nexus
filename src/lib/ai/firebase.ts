@@ -67,10 +67,10 @@ function toFirebaseOptions(config: NexusFirebaseConfig): FirebaseOptions {
 /**
  * The App Check provider.
  *
- * - With a debug token: the debug provider is swapped in by the SDK
- *   as soon as `self.FIREBASE_APPCHECK_DEBUG_TOKEN` is true, so the
- *   provider we hand over is never actually used. We still pass a
- *   real one so the types line up.
+ * - With a debug token: the SDK swaps in its debug provider as soon
+ *   as `self.FIREBASE_APPCHECK_DEBUG_TOKEN` is set (to the token
+ *   string), so the provider we hand over is never actually used. We
+ *   still pass a real one so the types line up.
  * - With a site key: reCAPTCHA Enterprise, the production path.
  * - With neither: a stub provider that fails loudly on first use.
  */
@@ -102,12 +102,15 @@ export async function createFirebaseDeps(
   const app = getApps().length > 0 ? getApp() : initializeApp(toFirebaseOptions(config));
 
   if (!appCheckInitialized) {
-    // The debug provider is opt-in via this global flag; it must be
-    // set BEFORE initializeAppCheck() runs.
+    // The debug provider is opt-in via this global; it must be set
+    // BEFORE initializeAppCheck() runs. Passing the token STRING makes
+    // the SDK use that exact token (the one registered in the Firebase
+    // console). Passing `true` would make it mint a new, unregistered
+    // token and every request would fail App Check.
     if (config.appCheckDebugToken) {
       (
-        self as unknown as { FIREBASE_APPCHECK_DEBUG_TOKEN: boolean }
-      ).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+        self as unknown as { FIREBASE_APPCHECK_DEBUG_TOKEN: string | boolean }
+      ).FIREBASE_APPCHECK_DEBUG_TOKEN = config.appCheckDebugToken;
     }
     initializeAppCheck(app, {
       provider: providerFor(config.appCheckSiteKey),
