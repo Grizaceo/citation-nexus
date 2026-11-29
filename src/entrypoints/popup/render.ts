@@ -181,6 +181,7 @@ function renderFindingRow(group: FindingGroup): HTMLElement {
           term: f.text,
           label: f.label ?? f.patternId,
           category: f.category,
+          patternId: f.patternId,
           context: f.context ?? "",
         },
       })

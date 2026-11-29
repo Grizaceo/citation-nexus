@@ -140,3 +140,33 @@ describe("toInferenceSource", () => {
     expect(toInferenceSource("SOMETHING_ELSE")).toBe("unknown");
   });
 });
+
+describe("buildExplainPrompt — resolved paper grounding", () => {
+  const resolved = {
+    arxivId: "1706.03762",
+    title: "Attention Is All You Need",
+    authors: "Ashish Vaswani, Noam Shazeer et al.",
+    year: 2017,
+    primaryCategory: "cs.CL",
+    abstract: "The dominant sequence transduction models are based on complex recurrent or convolutional neural networks…",
+  };
+
+  it("includes the resolved title, authors and abstract", () => {
+    const p = buildExplainPrompt(req({ resolvedPaper: resolved }));
+    expect(p).toContain("Attention Is All You Need");
+    expect(p).toContain("Ashish Vaswani");
+    expect(p).toContain("2017");
+    expect(p).toContain("cs.CL");
+    expect(p).toContain("sequence transduction models");
+  });
+
+  it("instructs the model to answer about the paper, not the identifier", () => {
+    const p = buildExplainPrompt(req({ resolvedPaper: resolved }));
+    expect(p).toContain("Answer about THIS paper");
+    expect(p).toContain("Do not describe the identifier format");
+  });
+
+  it("is identical to the un-grounded prompt when no paper resolved", () => {
+    expect(buildExplainPrompt(req())).not.toContain("local index");
+  });
+});

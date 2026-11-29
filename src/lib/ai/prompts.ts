@@ -59,6 +59,18 @@ export interface RoutingDecision {
   blocked: boolean;
 }
 
+/** Real paper metadata resolved from the bundled local index
+ *  (src/lib/papers). When present, the model answers about the
+ *  actual work instead of guessing what an identifier might be. */
+export interface ResolvedPaperMeta {
+  arxivId: string;
+  title: string;
+  authors: string;
+  year: number;
+  primaryCategory: string;
+  abstract: string;
+}
+
 export interface ExplainRequest {
   /** The matched surface form, e.g. "arXiv:2401.01234". */
   term: string;
@@ -71,6 +83,10 @@ export interface ExplainRequest {
   context: string;
   /** Page title — gives the model some orientation. */
   pageTitle?: string;
+  /** Resolved paper metadata when the identifier is in the local
+   *  index. Grounds the answer in the real title/abstract instead
+   *  of the model's prior guess about the ID. */
+  resolvedPaper?: ResolvedPaperMeta;
 }
 
 export interface RoutingOptions {
@@ -92,6 +108,20 @@ export function buildExplainPrompt(req: ExplainRequest): string {
   ];
   if (req.context) {
     lines.push(`It appears in this sentence: "${req.context}"`);
+  }
+  if (req.resolvedPaper) {
+    const p = req.resolvedPaper;
+    lines.push(
+      "",
+      `This identifier resolves to a real paper in a local index:`,
+      `Title: "${p.title}"`,
+      `Authors: ${p.authors}`,
+      `Year: ${p.year} — arXiv category: ${p.primaryCategory}`,
+      `Abstract: "${p.abstract}"`,
+      "",
+      "Answer about THIS paper: what it is, its main contribution, and why the",
+      "reader might care in the sentence above. Do not describe the identifier format."
+    );
   }
   if (req.pageTitle) {
     lines.push(`The document is titled "${req.pageTitle}".`);

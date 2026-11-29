@@ -31,6 +31,7 @@
 //   - https://firebase.google.com/docs/ai-logic/hybrid/web/get-started
 
 import { AiError, HybridAiClient, type AiResult } from "@/lib/ai/client";
+import { extractArxivId, lookupArxivPaper } from "@/lib/papers/index";
 import {
   FIREBASE_CONFIG_STORAGE_KEY,
   firebaseConfigFromEnv,
@@ -47,6 +48,9 @@ export interface ExplainDetail {
   term: string;
   label: string;
   category: string;
+  /** Scanner pattern id (e.g. "arxiv.id") — used to decide whether
+   *  the term can be resolved against the local paper index. */
+  patternId?: string;
   context: string;
 }
 
@@ -198,6 +202,22 @@ async function handleExplain(detail: ExplainDetail): Promise<void> {
   paintStatus("ready", "thinking…");
   try {
     const client = await getClient();
+    // Local-first grounding: when the term is an arXiv identifier
+    // present in the bundled paper index, resolve it to real
+    // metadata (title, authors, abstract) so the model answers
+    // about the actual paper. Fully offline — the index is a
+    // bundled asset, and a miss just falls back to the bare term.
+    let resolvedPaper: import("@/lib/ai/prompts").ResolvedPaperMeta | undefined;
+    if (detail.patternId?.startsWith("arxiv.")) {
+      const arxivId = extractArxivId(detail.term);
+      if (arxivId) {
+        try {
+          resolvedPaper = (await lookupArxivPaper(arxivId)) ?? undefined;
+        } catch {
+          resolvedPaper = undefined;
+        }
+      }
+    }
     const result = await client.explain(
       {
         term: detail.term,
@@ -205,6 +225,7 @@ async function handleExplain(detail: ExplainDetail): Promise<void> {
         category: detail.category,
         context: detail.context,
         pageTitle: await activePageTitle(),
+        ...(resolvedPaper ? { resolvedPaper } : {}),
       },
       { offlineOnly }
     );
