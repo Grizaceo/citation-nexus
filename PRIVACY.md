@@ -80,7 +80,13 @@ Two features, with deliberately different privacy profiles:
   found in*. The request carries three things: the term itself
   (e.g. `arXiv:2401.01234`), the label and category the scanner
   matched it as, the **single sentence it was found in**, and the
-  page's title. The sentence is bounded: the scanner cuts it to a
+  page's title. When the identifier matches a paper in the
+  bundled local index (7k+ arXiv papers shipped with the
+  extension), the request also carries that paper's **public
+  metadata** — title, authors, year and an abstract excerpt.
+  This is public arXiv metadata resolved locally; it only
+  reaches the cloud on the same fallback path as the rest of
+  the prompt. The sentence is bounded: the scanner cuts it to a
   ~500-character window centred on the match, so a pathological
   "sentence" (minified markup in a `<p>`, a runaway caption) cannot
   turn an [Explain] click into a page upload.
