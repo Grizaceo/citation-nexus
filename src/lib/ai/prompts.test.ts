@@ -2,11 +2,14 @@ import { describe, it, expect } from "vitest";
 import {
   buildDigestPrompt,
   buildExplainPrompt,
+  buildPassagePrompt,
   chooseDigestMode,
   chooseExplainMode,
+  choosePassageMode,
   toInferenceSource,
   ON_DEVICE_INPUT_CHAR_LIMIT,
   type ExplainRequest,
+  type PassageExplainRequest,
 } from "./prompts";
 
 function req(overrides: Partial<ExplainRequest> = {}): ExplainRequest {
@@ -101,6 +104,61 @@ describe("chooseExplainMode", () => {
         offlineOnly: false,
       }).mode
     ).toBe("prefer_in_cloud");
+  });
+});
+
+function passageReq(
+  overrides: Partial<PassageExplainRequest> = {}
+): PassageExplainRequest {
+  return {
+    text: "The Transformer architecture relies entirely on attention mechanisms, dispensing with recurrence and convolutions.",
+    pageTitle: "Attention Is All You Need",
+    ...overrides,
+  };
+}
+
+describe("buildPassagePrompt", () => {
+  it("includes the selected passage and the page title", () => {
+    const p = buildPassagePrompt(passageReq());
+    expect(p).toContain("The Transformer architecture relies entirely");
+    expect(p).toContain("Attention Is All You Need");
+  });
+
+  it("asks for a plain-language explanation in prose", () => {
+    const p = buildPassagePrompt(passageReq());
+    expect(p).toContain("explain what the passage says");
+    expect(p).toContain("No markdown");
+  });
+
+  it("omits the title line when there is none", () => {
+    const p = buildPassagePrompt(passageReq({ pageTitle: undefined }));
+    expect(p).not.toContain("The document is titled");
+  });
+});
+
+describe("choosePassageMode", () => {
+  it("prefers the on-device model for a short selection", () => {
+    const d = choosePassageMode(passageReq(), { offlineOnly: false });
+    expect(d.mode).toBe("prefer_on_device");
+    expect(d.reason).toContain("on-device");
+  });
+
+  it("prefers the cloud model when the selection is long", () => {
+    const d = choosePassageMode(
+      passageReq({ text: "x".repeat(ON_DEVICE_INPUT_CHAR_LIMIT + 1) }),
+      { offlineOnly: false }
+    );
+    expect(d.mode).toBe("prefer_in_cloud");
+    expect(d.reason).toContain("cloud");
+  });
+
+  it("honours offline-only mode even for long selections", () => {
+    const d = choosePassageMode(
+      passageReq({ text: "x".repeat(ON_DEVICE_INPUT_CHAR_LIMIT + 1) }),
+      { offlineOnly: true }
+    );
+    expect(d.mode).toBe("only_on_device");
+    expect(d.blocked).toBe(false);
   });
 });
 

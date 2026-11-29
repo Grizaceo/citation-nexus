@@ -5,6 +5,8 @@
 import "@/assets/content.css";
 import { getDefaultRegistry } from "@/patterns/registry";
 import { runScanCycle } from "@/lib/content-runner";
+import { MSG } from "@/lib/background-handler";
+import { normalizeSelection } from "@/lib/selection";
 import type { ContentScriptContext } from "wxt/utils/content-script-context";
 
 // Shared with the popup. chrome.storage.local is the only
@@ -199,6 +201,126 @@ export default defineContentScript({
           }, 100);
         }
       }
+
+      // ── "Explain selection" chip ─────────────────────────
+      // When the user selects a passage of text, offer a small
+      // floating "Explain" button. Clicking it hands the text to
+      // the background worker, which parks it in session storage
+      // and opens the popup — the popup then runs the same hybrid
+      // explain path used for citations (on-device first, cloud
+      // fallback for long selections).
+      //
+      // The chip lives in a shadow root so page CSS can't restyle
+      // or hide it, and it renders above everything else.
+      let selHost: HTMLElement | null = null;
+      let selPending = false;
+
+      function hideSelectionChip(): void {
+        selHost?.remove();
+        selHost = null;
+      }
+
+      function showSelectionChip(rect: DOMRect): void {
+        if (!selHost) {
+          selHost = document.createElement("div");
+          selHost.style.cssText =
+            "position:fixed;z-index:2147483647;pointer-events:none;";
+          const shadow = selHost.attachShadow({ mode: "open" });
+          shadow.innerHTML = `
+            <style>
+              button {
+                pointer-events: auto;
+                font: 600 12px/1 system-ui, sans-serif;
+                color: #fff;
+                background: #1a1a2e;
+                border: 1px solid #4a4a6a;
+                border-radius: 6px;
+                padding: 5px 10px;
+                cursor: pointer;
+                box-shadow: 0 2px 8px rgba(0,0,0,.35);
+              }
+              button:hover { background: #2a2a4e; }
+            </style>
+            <button type="button" title="Explain this passage with AI">Explain</button>
+          `;
+          shadow.querySelector("button")?.addEventListener("click", () => {
+            const sel = window.getSelection();
+            const text = normalizeSelection(sel?.toString() ?? "");
+            hideSelectionChip();
+            if (!text || !chrome.runtime?.id) return;
+            try {
+              chrome.runtime.sendMessage({
+                type: MSG.EXPLAIN_SELECTION,
+                payload: {
+                  text,
+                  pageTitle: document.title,
+                  url: location.href,
+                },
+              });
+            } catch {
+              /* extension reloading — chip already hidden */
+            }
+          });
+          (document.documentElement ?? document.body).appendChild(selHost);
+        }
+        // Place above the selection when there's room, below
+        // otherwise. Clamp horizontally so the chip never leaves
+        // the viewport.
+        const chipW = 72;
+        const chipH = 30;
+        let top = rect.top - chipH - 6;
+        if (top < 4) top = rect.bottom + 6;
+        const left = Math.max(
+          4,
+          Math.min(rect.left + rect.width / 2 - chipW / 2, window.innerWidth - chipW - 4)
+        );
+        selHost.style.top = `${top}px`;
+        selHost.style.left = `${left}px`;
+      }
+
+      function updateSelectionChip(): void {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+          hideSelectionChip();
+          return;
+        }
+        const text = normalizeSelection(sel.toString());
+        if (!text) {
+          hideSelectionChip();
+          return;
+        }
+        try {
+          const rect = sel.getRangeAt(0).getBoundingClientRect();
+          if (!rect || (rect.width === 0 && rect.height === 0)) {
+            hideSelectionChip();
+            return;
+          }
+          showSelectionChip(rect);
+        } catch {
+          hideSelectionChip();
+        }
+      }
+
+      // Debounced: selectionchange fires on every caret move.
+      document.addEventListener("selectionchange", () => {
+        if (selPending) return;
+        selPending = true;
+        ctx.setTimeout(() => {
+          selPending = false;
+          updateSelectionChip();
+        }, 150);
+      });
+      // Hide when the user scrolls — the chip's fixed position
+      // would detach from the selection.
+      window.addEventListener(
+        "scroll",
+        () => hideSelectionChip(),
+        { passive: true, capture: true }
+      );
+      // Escape dismisses the chip.
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") hideSelectionChip();
+      });
 
       // First pass: scan whatever's in the DOM at document_idle.
       runScan();

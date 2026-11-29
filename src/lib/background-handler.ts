@@ -4,6 +4,11 @@
 // unit-tested without a real chrome.* global.
 
 import type { Finding } from "@/patterns/core";
+import {
+  normalizeSelection,
+  SELECTION_MAX_CHARS,
+  type SelectionPayload,
+} from "./selection";
 
 export interface TabState {
   url: string;
@@ -27,6 +32,7 @@ export const MSG = {
   DOWNLOAD_PAPER: "DOWNLOAD_PAPER",
   LOAD_EMBEDDING_MODEL: "LOAD_EMBEDDING_MODEL",
   EMBED_FIND_SIMILAR: "EMBED_FIND_SIMILAR",
+  EXPLAIN_SELECTION: "EXPLAIN_SELECTION",
 } as const;
 
 /** Minimal surface the dispatcher needs from chrome.* APIs. */
@@ -49,6 +55,16 @@ export interface BridgeDeps {
    * Async: embed a single text using the named model. Throws
    * if the model hasn't been loaded. */
   embedText?: (modelId: string, text: string) => Promise<Float32Array>;
+  /**
+   * Persist a pending "explain this selection" payload where the
+   * popup can read it (chrome.storage.session in production). */
+  savePendingSelection?: (payload: SelectionPayload) => void | Promise<void>;
+  /**
+   * Try to open the action popup. Chrome requires a user gesture;
+   * the content-script click provides it, but the call can still
+   * fail — callers must tolerate that (the payload stays stored
+   * and the popup shows it on the next manual open). */
+  openPopup?: () => void | Promise<void>;
 }
 
 export interface IncomingMessage {
@@ -270,6 +286,32 @@ export function handleMessage(
         }
       });
       return { sync: false, reply: promise };
+    }
+    case MSG.EXPLAIN_SELECTION: {
+      // The content script's selection chip fired. Validate +
+      // normalize the text, persist it for the popup, then try to
+      // open the popup. All of it is best-effort: the reply is
+      // immediate and the side effects run detached, so a failure
+      // to open the popup never surfaces as a message error — the
+      // payload remains stored for the next manual popup open.
+      const text = normalizeSelection(pluckString(msg.payload, "text", ""));
+      if (!text) {
+        return { sync: true, reply: { ok: false, error: "selection too short" } };
+      }
+      const payload: SelectionPayload = {
+        text: text.slice(0, SELECTION_MAX_CHARS),
+        pageTitle: pluckString(msg.payload, "pageTitle", "") || undefined,
+        url: pluckString(msg.payload, "url", "") || undefined,
+      };
+      void (async () => {
+        try {
+          await deps.savePendingSelection?.(payload);
+          await deps.openPopup?.();
+        } catch {
+          /* popup stays closed; payload still stored */
+        }
+      })();
+      return { sync: true, reply: { ok: true } };
     }
     case MSG.REQUEST_SCAN: {
       const tabId = sender.tab?.id ?? -1;

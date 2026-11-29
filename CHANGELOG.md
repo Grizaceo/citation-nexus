@@ -5,6 +5,21 @@ is loosely based on [Keep a Changelog](https://keepachangelog.com/), and
 the version scheme follows `MAJOR.MINOR.PATCH.MICRO` (4-digit semver)
 to align with the gstack-ship release workflow.
 
+## [Unreleased]
+
+### Added
+
+- **Explain selection** — selecting a passage of text on any page
+  shows a floating "Explain" chip; clicking it opens the popup with
+  the passage quoted and ready to be explained by the same hybrid
+  path as citations (on-device first, cloud for selections over
+  ~1,500 characters, on-device only in offline-only mode). The text
+  is parked in `chrome.storage.session` — it never touches disk.
+- **Grounded paper answers** — [Explain] on an arXiv identifier now
+  resolves the paper against a bundled local index (7,141 papers
+  with title, authors, year and abstract) so the model describes the
+  actual work instead of the identifier format.
+
 ## [0.3.0.0] - 2026-11-28
 
 The hybrid AI release. The scanner, the pattern registry and the
@@ -131,7 +146,7 @@ one actually handled the request.
   popup and the bridge are unaffected.
 - The App Check **debug token** is a secret: it is never committed
   to the repository (`.env*` is gitignored).
-- Test suite: 353 vitest tests (26 files), 16 bridge tests, 13
+- Test suite: 373 vitest tests (27 files), 16 bridge tests, 13
   native-host tests, and a goldset of 24 patterns at macro F1
   1.000. The README and this changelog cite those numbers.
 

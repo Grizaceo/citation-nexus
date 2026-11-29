@@ -303,3 +303,62 @@ describe("handleMessage — default", () => {
     expect((reply as any).error).toBe("Unknown message type");
   });
 });
+
+describe("handleMessage — EXPLAIN_SELECTION", () => {
+  it("stores the normalized selection and opens the popup", async () => {
+    const savePendingSelection = vi.fn().mockResolvedValue(undefined);
+    const openPopup = vi.fn().mockResolvedValue(undefined);
+    const deps = makeDeps({ savePendingSelection, openPopup });
+    const { reply } = handleMessage(
+      {
+        type: MSG.EXPLAIN_SELECTION,
+        payload: {
+          text: "  The   quick\n\nbrown fox jumps over the lazy dog and keeps running  ",
+          pageTitle: "A paper",
+          url: "https://example.com/paper",
+        },
+      },
+      {},
+      deps
+    );
+    expect((reply as any).ok).toBe(true);
+    // The side effects are detached; let the microtask queue flush.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(savePendingSelection).toHaveBeenCalledWith({
+      text: "The quick brown fox jumps over the lazy dog and keeps running",
+      pageTitle: "A paper",
+      url: "https://example.com/paper",
+    });
+    expect(openPopup).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a selection that is too short", async () => {
+    const savePendingSelection = vi.fn();
+    const deps = makeDeps({ savePendingSelection });
+    const { reply } = handleMessage(
+      { type: MSG.EXPLAIN_SELECTION, payload: { text: "arXiv:2401" } },
+      {},
+      deps
+    );
+    expect((reply as any).ok).toBe(false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(savePendingSelection).not.toHaveBeenCalled();
+  });
+
+  it("still replies ok when the popup cannot be opened", async () => {
+    const deps = makeDeps({
+      savePendingSelection: vi.fn().mockResolvedValue(undefined),
+      openPopup: vi.fn().mockRejectedValue(new Error("no gesture")),
+    });
+    const { reply } = handleMessage(
+      {
+        type: MSG.EXPLAIN_SELECTION,
+        payload: { text: "x".repeat(60) },
+      },
+      {},
+      deps
+    );
+    expect((reply as any).ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+  });
+});

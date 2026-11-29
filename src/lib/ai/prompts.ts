@@ -89,6 +89,15 @@ export interface ExplainRequest {
   resolvedPaper?: ResolvedPaperMeta;
 }
 
+/** "Explain this passage" — the user selected arbitrary text on the
+ *  page and wants it explained, not a citation lookup. */
+export interface PassageExplainRequest {
+  /** The selected text, already normalized (see lib/selection). */
+  text: string;
+  /** Page title — gives the model some orientation. */
+  pageTitle?: string;
+}
+
 export interface RoutingOptions {
   /** Offline-only mode: never send anything to the cloud. */
   offlineOnly: boolean;
@@ -137,6 +146,32 @@ export function buildExplainPrompt(req: ExplainRequest): string {
 }
 
 /**
+ * Prompt for "explain the passage the user selected".
+ *
+ * Same shape as the citation explain — short, single-turn, plain
+ * prose — but the subject is a chunk of the document itself rather
+ * than an identifier. The routing decision is identical: short
+ * selections run on-device, long ones go to the cloud.
+ */
+export function buildPassagePrompt(req: PassageExplainRequest): string {
+  const lines = [
+    "You are helping a researcher who selected a passage in a document and wants it explained.",
+    `Selected passage: "${req.text}"`,
+  ];
+  if (req.pageTitle) {
+    lines.push(`The document is titled "${req.pageTitle}".`);
+  }
+  lines.push(
+    "",
+    "In 2 to 4 sentences: explain what the passage says in plain language — its main idea,",
+    "any technical terms that need unpacking, and why it matters. If the passage is part of",
+    "a larger argument, say what role it plays.",
+    "Plain prose. No markdown, no bullet points, no headings."
+  );
+  return lines.join("\n");
+}
+
+/**
  * Prompt for the page digest — the deliberately cloud-side feature.
  *
  * Long context: the whole page excerpt goes to the cloud model, which
@@ -169,6 +204,40 @@ export function chooseExplainMode(
   req: ExplainRequest,
   opts: RoutingOptions
 ): RoutingDecision {
+  return routeByInputSize(
+    req.context.length + req.term.length,
+    opts,
+    "Long context",
+    "Short context"
+  );
+}
+
+/**
+ * Route an "explain selection" request. Identical policy to the
+ * citation explain: the on-device model takes short passages, the
+ * cloud takes long ones, offline-only forces on-device.
+ */
+export function choosePassageMode(
+  req: PassageExplainRequest,
+  opts: RoutingOptions
+): RoutingDecision {
+  return routeByInputSize(
+    req.text.length,
+    opts,
+    "Long selection",
+    "Short selection"
+  );
+}
+
+/** Shared routing core for the two "explain" features: both are
+ *  short-ask-first and differ only in how they measure input size
+ *  and label the reason. */
+function routeByInputSize(
+  inputChars: number,
+  opts: RoutingOptions,
+  longLabel: string,
+  shortLabel: string
+): RoutingDecision {
   if (opts.offlineOnly) {
     return {
       mode: "only_on_device",
@@ -176,17 +245,16 @@ export function chooseExplainMode(
       blocked: false,
     };
   }
-  const contextChars = req.context.length + req.term.length;
-  if (contextChars > ON_DEVICE_INPUT_CHAR_LIMIT) {
+  if (inputChars > ON_DEVICE_INPUT_CHAR_LIMIT) {
     return {
       mode: "prefer_in_cloud",
-      reason: `Long context (${contextChars} chars) — handled by the cloud model.`,
+      reason: `${longLabel} (${inputChars} chars) — handled by the cloud model.`,
       blocked: false,
     };
   }
   return {
     mode: "prefer_on_device",
-    reason: "Short context — runs on-device when Gemini Nano is available.",
+    reason: `${shortLabel} — runs on-device when Gemini Nano is available.`,
     blocked: false,
   };
 }

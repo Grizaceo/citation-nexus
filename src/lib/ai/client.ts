@@ -14,11 +14,14 @@
 import {
   buildDigestPrompt,
   buildExplainPrompt,
+  buildPassagePrompt,
   chooseDigestMode,
   chooseExplainMode,
+  choosePassageMode,
   toInferenceSource,
   type ExplainRequest,
   type InferenceSource,
+  type PassageExplainRequest,
   type RouteMode,
   type RoutingDecision,
   type RoutingOptions,
@@ -144,6 +147,19 @@ export class HybridAiClient {
   ): Promise<AiResult> {
     const decision: RoutingDecision = chooseExplainMode(req, opts);
     return this.run(decision, buildExplainPrompt(req));
+  }
+
+  /**
+   * Explain a passage the user selected on the page. Same routing
+   * policy as explain(): short selections prefer on-device, long
+   * ones go to the cloud, offline-only forces on-device.
+   */
+  async explainPassage(
+    req: PassageExplainRequest,
+    opts: RoutingOptions
+  ): Promise<AiResult> {
+    const decision = choosePassageMode(req, opts);
+    return this.run(decision, buildPassagePrompt(req));
   }
 
   /**

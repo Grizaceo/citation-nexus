@@ -188,3 +188,40 @@ describe("classifyAiError", () => {
     expect(classifyAiError(new Error("something else")).kind).toBe("unknown");
   });
 });
+
+describe("HybridAiClient.explainPassage", () => {
+  const passage = {
+    text: "The selected passage about transformers and attention.",
+    pageTitle: "A paper",
+  };
+
+  it("issues the request in the on-device-first mode for a short selection", async () => {
+    const { deps, modes, prompts } = fakeDeps({ source: "on_device" });
+    const client = new HybridAiClient(deps);
+    const result = await client.explainPassage(passage, { offlineOnly: false });
+    expect(modes[0]).toBe("prefer_on_device");
+    expect(result.source).toBe("on-device");
+    expect(prompts[0]).toContain("The selected passage about transformers");
+  });
+
+  it("routes a long selection to the cloud", async () => {
+    const { deps, modes } = fakeDeps({ source: "in_cloud" });
+    const client = new HybridAiClient(deps);
+    const result = await client.explainPassage(
+      { text: "x".repeat(2_000) },
+      { offlineOnly: false }
+    );
+    expect(modes[0]).toBe("prefer_in_cloud");
+    expect(result.source).toBe("cloud");
+  });
+
+  it("reports no_on_device when offline-only and the model is missing", async () => {
+    const { deps } = fakeDeps({
+      fail: new Error("on-device model not available"),
+    });
+    const client = new HybridAiClient(deps);
+    await expect(
+      client.explainPassage(passage, { offlineOnly: true })
+    ).rejects.toMatchObject({ kind: "no_on_device" });
+  });
+});

@@ -81,6 +81,11 @@ rather than claimed. When the SDK doesn't report a source the badge
 says "source unknown"; it never guesses "on-device", because that
 would claim the page text stayed on the machine when it may not have.
 
+The same explain path works on arbitrary text: select a passage on
+any page and an **Explain** chip appears next to the selection —
+the popup opens with the passage quoted, ready to be explained
+(on-device first; long selections go to the cloud).
+
 Setup (needs a Firebase project — see
 [`docs/HACKATHON.md`](docs/HACKATHON.md) for the full walkthrough):
 
@@ -141,7 +146,7 @@ nexus-bridge --port 3002
 ### Tests
 
 ```bash
-npm test              # vitest: 353 unit + integration tests
+npm test              # vitest: 373 unit + integration tests
 cd bridge && pytest   # bridge API + protocol tests (16)
 cd ../agent && python3 -m pytest tests/   # native host tests (13)
 ```

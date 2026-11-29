@@ -33,6 +33,11 @@
 import { AiError, HybridAiClient, type AiResult } from "@/lib/ai/client";
 import { extractArxivId, lookupArxivPaper } from "@/lib/papers/index";
 import {
+  isValidSelectionPayload,
+  PENDING_SELECTION_KEY,
+  type SelectionPayload,
+} from "@/lib/selection";
+import {
   FIREBASE_CONFIG_STORAGE_KEY,
   firebaseConfigFromEnv,
   firebaseConfigFromStorage,
@@ -56,6 +61,7 @@ export interface ExplainDetail {
 
 const STATUS_EL = document.getElementById("nx-ai-status");
 const OUTPUT_EL = document.getElementById("nx-ai-output");
+const SELECTION_EL = document.getElementById("nx-ai-selection");
 const PREPARE_BTN = document.getElementById("nx-ai-prepare") as HTMLButtonElement | null;
 const DIGEST_BTN = document.getElementById("nx-ai-digest") as HTMLButtonElement | null;
 const OFFLINE_BOX = document.getElementById("nx-ai-offline") as HTMLInputElement | null;
@@ -304,6 +310,101 @@ async function handlePrepare(): Promise<void> {
   }
 }
 
+// ── Explain selection ────────────────────────────────────────
+// The content script's selection chip sends the selected text to
+// the background worker, which parks it in chrome.storage.session.
+// When the popup opens (auto-opened by the worker, or manually)
+// we offer to explain it through the same hybrid path as
+// citations: on-device first, cloud for long selections.
+let pendingSelection: SelectionPayload | null = null;
+
+async function loadPendingSelection(): Promise<void> {
+  try {
+    const stored = await chrome.storage.session.get(PENDING_SELECTION_KEY);
+    const value = stored[PENDING_SELECTION_KEY];
+    pendingSelection = isValidSelectionPayload(value) ? value : null;
+  } catch {
+    // chrome.storage.session unavailable (older browser) — the
+    // feature degrades to "no selection card".
+    pendingSelection = null;
+  }
+  renderSelectionCard();
+}
+
+function renderSelectionCard(): void {
+  if (!SELECTION_EL) return;
+  SELECTION_EL.replaceChildren();
+  if (!pendingSelection) {
+    SELECTION_EL.hidden = true;
+    return;
+  }
+  SELECTION_EL.hidden = false;
+
+  const quote = document.createElement("div");
+  quote.className = "nx-ai-selection-quote";
+  const shown =
+    pendingSelection.text.length > 220
+      ? `${pendingSelection.text.slice(0, 220)}…`
+      : pendingSelection.text;
+  quote.textContent = `“${shown}”`;
+  quote.title = pendingSelection.text;
+
+  const actions = document.createElement("div");
+  actions.className = "nx-ai-selection-actions";
+
+  const explainBtn = document.createElement("button");
+  explainBtn.className = "nx-btn nx-btn-sm";
+  explainBtn.textContent = "Explain selection";
+  explainBtn.addEventListener("click", () => {
+    if (pendingSelection) void handleExplainSelection(pendingSelection);
+  });
+
+  const dismissBtn = document.createElement("button");
+  dismissBtn.className = "nx-btn nx-btn-sm nx-ai-selection-dismiss";
+  dismissBtn.textContent = "Dismiss";
+  dismissBtn.title = "Discard this selection";
+  dismissBtn.addEventListener("click", () => {
+    pendingSelection = null;
+    renderSelectionCard();
+    void chrome.storage.session.remove(PENDING_SELECTION_KEY).catch(() => {});
+  });
+
+  actions.append(explainBtn, dismissBtn);
+  SELECTION_EL.append(quote, actions);
+}
+
+async function handleExplainSelection(payload: SelectionPayload): Promise<void> {
+  clearOutput();
+  paintStatus("ready", "thinking…");
+  try {
+    const client = await getClient();
+    const result = await client.explainPassage(
+      { text: payload.text, pageTitle: payload.pageTitle },
+      { offlineOnly }
+    );
+    paintSourceStatus(result);
+    renderResult("Selected passage", result);
+    // The answer is on screen; the pending payload has served its
+    // purpose. Clear it so a later manual popup open doesn't
+    // resurrect a stale selection.
+    pendingSelection = null;
+    renderSelectionCard();
+    void chrome.storage.session.remove(PENDING_SELECTION_KEY).catch(() => {});
+  } catch (err) {
+    const e = err instanceof AiError ? err : new AiError(String(err), "unknown");
+    paintStatus("error", e.kind === "not_configured" ? "not configured" : "error");
+    renderError(
+      e.kind === "not_configured"
+        ? e.message
+        : e.kind === "no_on_device"
+          ? "This device has no on-device model available, and offline-only mode forbids the cloud fallback."
+          : e.message,
+      e.kind === "not_configured" ? "note" : "error"
+    );
+    // Keep the card so the user can retry.
+  }
+}
+
 // ── Offline-only toggle ──────────────────────────────────────
 async function loadOffline(): Promise<void> {
   const stored = await chrome.storage.local.get(AI_OFFLINE_KEY);
@@ -351,6 +452,11 @@ export function initAiSection(): void {
 
   // A config change elsewhere (Options page) invalidates the client.
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "session" && PENDING_SELECTION_KEY in changes) {
+      // A new selection arrived while the popup was already open.
+      void loadPendingSelection();
+      return;
+    }
     if (area !== "local") return;
     if (FIREBASE_CONFIG_STORAGE_KEY in changes) {
       configPromise = null;
@@ -386,6 +492,7 @@ export function initAiSection(): void {
   void (async () => {
     await loadOffline();
     await loadConfigStatus();
+    await loadPendingSelection();
   })();
 }
 

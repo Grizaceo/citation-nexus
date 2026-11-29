@@ -3,6 +3,7 @@
 
 import type { Finding } from "@/patterns/core";
 import { handleMessage, MSG } from "@/lib/background-handler";
+import { PENDING_SELECTION_KEY } from "@/lib/selection";
 import {
   loadModel,
   loadModelAndReport,
@@ -48,6 +49,22 @@ export default defineBackground(() => {
         // call here just returns the cached embedder.
         await loadModel(modelId as "multilingual");
         return embedTextFn(modelId as "multilingual", text);
+      },
+      // "Explain selection" flow: the content script's chip sends
+      // the selected text here; we park it in session storage
+      // (survives SW suspension, dies with the browser session —
+      // the text is never persisted to disk) and then try to open
+      // the popup. openPopup needs a user gesture; the chip click
+      // is one, but Chrome can still refuse — the stored payload
+      // means the popup offers the explain on the next manual open.
+      savePendingSelection: (payload: import("@/lib/selection").SelectionPayload) =>
+        chrome.storage.session.set({ [PENDING_SELECTION_KEY]: payload }),
+      openPopup: async () => {
+        try {
+          await chrome.action.openPopup();
+        } catch {
+          /* no gesture / unsupported — popup opens on icon click */
+        }
       },
     };
     const { sync, reply } = handleMessage(msg, sender, deps);

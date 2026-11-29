@@ -109,6 +109,18 @@ Two features, with deliberately different privacy profiles:
   context at ~500 characters, that does not happen for scanned
   pages; the rule remains as a guard for any other caller.
 
+- **[Explain selection]** — the same explain path applied to a
+  passage the user selects by hand. Selecting ~40+ characters of
+  page text shows a small "Explain" chip; clicking it stores the
+  passage (whitespace-collapsed, capped at ~6,000 characters) plus
+  the page title and URL in `chrome.storage.session` and opens the
+  popup, which offers to explain it. Session storage is memory-only
+  — the text is never written to disk and dies with the browser
+  session. The request itself carries the passage and the page
+  title and follows the same routing as [Explain]: on-device first
+  for short passages, cloud first when the passage exceeds ~1,500
+  characters, and on-device only in offline-only mode.
+
 - **[Summarize page]** — asks the **cloud-hosted model** for a
   digest of the page. This is a long-context request, which the
   on-device model cannot handle, so it always goes to the cloud.
@@ -125,10 +137,10 @@ Two features, with deliberately different privacy profiles:
   mode, where the button is disabled.
 
 - **[Offline only]** — a toggle that switches the extension into
-  a mode where nothing may leave the device: [Explain] runs
-  against the on-device model only and fails loudly if the
-  device does not have one, and [Summarize page] is disabled
-  rather than silently falling back to the cloud.
+  a mode where nothing may leave the device: [Explain] and
+  [Explain selection] run against the on-device model only and fail
+  loudly if the device does not have one, and [Summarize page] is
+  disabled rather than silently falling back to the cloud.
 
 Data handled by the cloud requests is limited to the prompt text
 described above plus the page title. The extension does not send

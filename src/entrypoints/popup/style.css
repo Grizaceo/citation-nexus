@@ -516,6 +516,36 @@ body {
   max-height: 220px;
   overflow-y: auto;
 }
+/* Pending "explain this selection" card — shown when the user
+ * picked the Explain chip on a text selection in the page. */
+.nx-ai-selection {
+  margin-top: 6px;
+  padding: 6px 7px;
+  border: 1px dashed rgba(106, 140, 255, 0.4);
+  border-radius: 6px;
+  background: rgba(106, 140, 255, 0.06);
+}
+.nx-ai-selection[hidden] {
+  display: none;
+}
+.nx-ai-selection-quote {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--fg-mute);
+  font-style: italic;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: display;
+  overflow: hidden;
+  margin-bottom: 5px;
+}
+.nx-ai-selection-actions {
+  display: flex;
+  gap: 5px;
+}
+.nx-ai-selection-dismiss {
+  opacity: 0.7;
+}
 .nx-ai-output:empty {
   display: none;
 }
