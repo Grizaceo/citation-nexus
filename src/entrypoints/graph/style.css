@@ -23,9 +23,18 @@ body {
   height: 100%;
   display: block;
   cursor: grab;
+  z-index: 0;
 }
 #nx-graph:active {
   cursor: grabbing;
+}
+#nx-graph-labels {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
 }
 
 #nx-graph-header {
@@ -72,7 +81,11 @@ body {
   background: #f0b866;
 }
 #nx-graph-legend span[data-type="page"] {
-  background: #9a8ff0;
+  background: #c792ea;
+}
+#nx-graph-legend .nx-graph-hint {
+  color: #5a5a75;
+  margin-left: 8px;
 }
 
 #nx-graph-detail {
@@ -126,6 +139,10 @@ body {
   color: #8a8aa3;
   text-align: center;
   z-index: 1;
+}
+#nx-graph-empty[hidden],
+#nx-graph-detail[hidden] {
+  display: none;
 }
 #nx-graph-empty p:first-child {
   font-size: 16px;

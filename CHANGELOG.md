@@ -27,10 +27,13 @@ to align with the gstack-ship release workflow.
   "Send to vault" action that writes markdown study notes into the
   user's Obsidian vault via the native messaging host (daily log
   note + per-paper notes with wikilinks), and a Clear action.
-- **Study graph viewer** — `graph.html`, a full-tab force-directed
-  graph of the study log: papers, explained terms and pages as
-  nodes, edges weighted by how often they co-occur. Opens from the
-  History section's Graph button; drag nodes, click for details.
+- **Study graph viewer** — `graph.html`, a full-tab 3D
+  force-directed graph of the study log: papers, explained terms
+  and pages as nodes, edges weighted by how often they co-occur.
+  Opens from the History section's Graph button; orbit with drag,
+  zoom with scroll, drag nodes, click for details. Rendered with a
+  dependency-free WebGL2 point-sprite pipeline (~300 lines of
+  shaders + matrix math — no graph library in the bundle).
   Fully local — reads the same IndexedDB, no network.
 - **Broader citation recall** — four new citation patterns:
   bare arXiv IDs (`1706.03762`, the biggest real-world gap),

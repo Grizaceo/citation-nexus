@@ -92,9 +92,10 @@ section lists recent entries, exports them as JSON, and can send
 them to your Obsidian vault as markdown notes (a daily log note
 plus per-paper notes with `[[wikilinks]]`, via the native
 messaging host — only on explicit click). A **Graph** button opens
-`graph.html`: the log rendered as a force-directed graph of
+`graph.html`: the log rendered as a 3D force-directed graph of
 papers, terms and pages — the study companion's knowledge view,
-fully local.
+fully local. Raw WebGL2 renderer (no libraries): orbit, zoom,
+drag nodes, click for details.
 
 Setup (needs a Firebase project — see
 [`docs/HACKATHON.md`](docs/HACKATHON.md) for the full walkthrough):
@@ -120,7 +121,7 @@ Code map:
 - `src/lib/study-log.ts` + `src/entrypoints/popup/history.ts` —
   the IndexedDB study log and its History UI.
 - `src/lib/study-graph.ts` + `src/entrypoints/graph/` — the study
-  graph builder and its full-tab force-directed viewer.
+  graph builder and its full-tab 3D WebGL2 viewer.
 - `agent/native_host.py` — `log_study` action writes the vault
   notes (`Logs/YYYY-MM-DD.md` + `Papers/<arxivId> - <title>.md`).
 
