@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { handleMessage, MSG } from "@/lib/background-handler";
+import { forgetTabOnNavigation, handleMessage, MSG } from "@/lib/background-handler";
 import type { Finding } from "@/patterns/core";
-import type { BridgeDeps } from "@/lib/background-handler";
+import type { BridgeDeps, TabState } from "@/lib/background-handler";
 
 const sampleFinding = (start: number, end: number, text = "x"): Finding => ({
   patternId: "test.id",
@@ -107,6 +107,42 @@ describe("handleMessage — GET_TAB_CITATIONS", () => {
     expect((reply as any).state.url).toBe("u");
   });
 
+  it("refuses state captured from a different document in the same tab", () => {
+    const deps = makeDeps();
+    deps.tabStates.set(7, {
+      url: "https://private.example/notes",
+      title: "Private notes",
+      findings: [sampleFinding(0, 1)],
+      pageExcerpt: "secret text",
+      scannedAt: 100,
+    });
+    const { reply } = handleMessage(
+      { type: MSG.GET_TAB_CITATIONS, tabId: 7, url: "https://arxiv.org/pdf/1706.03762" },
+      {},
+      deps
+    );
+    const state = (reply as any).state;
+    expect(state.pageExcerpt).toBe("");
+    expect(state.findings).toHaveLength(0);
+  });
+
+  it("returns the state when the URL differs only in the fragment", () => {
+    const deps = makeDeps();
+    deps.tabStates.set(7, {
+      url: "https://a.org/p",
+      title: "t",
+      findings: [],
+      pageExcerpt: "text",
+      scannedAt: 100,
+    });
+    const { reply } = handleMessage(
+      { type: MSG.GET_TAB_CITATIONS, tabId: 7, url: "https://a.org/p#refs" },
+      {},
+      deps
+    );
+    expect((reply as any).state.pageExcerpt).toBe("text");
+  });
+
   it("returns empty state for unknown tab", () => {
     const deps = makeDeps();
     const { reply } = handleMessage(
@@ -160,23 +196,37 @@ describe("handleMessage — COPY_FINDING", () => {
 });
 
 describe("handleMessage — REQUEST_SCAN", () => {
-  it("invokes executeScript for the active tab", () => {
-    const deps = makeDeps();
-    const { sync, reply } = handleMessage(
-      { type: MSG.REQUEST_SCAN },
-      { tab: { id: 5 } },
+  it("asks the running content script to rescan and does not re-inject it", async () => {
+    const sendTabMessage = vi.fn().mockResolvedValue({ ok: true });
+    const deps = makeDeps({ sendTabMessage });
+    const { sync, reply, background } = handleMessage(
+      { type: MSG.REQUEST_SCAN, tabId: 5 },
+      {},
       deps
     );
     expect(sync).toBe(true);
     expect(reply).toEqual({ ok: true });
-    expect(deps.executeScript).toHaveBeenCalledWith(5, [
+    await background;
+    expect(sendTabMessage).toHaveBeenCalledWith(5, { type: MSG.RESCAN_TAB });
+    expect(deps.executeScript).not.toHaveBeenCalled();
+  });
+
+  it("injects a fresh content script when no instance answers", async () => {
+    const sendTabMessage = vi
+      .fn()
+      .mockRejectedValue(new Error("Receiving end does not exist."));
+    const deps = makeDeps({ sendTabMessage });
+    const { background } = handleMessage({ type: MSG.REQUEST_SCAN, tabId: 42 }, {}, deps);
+    await background;
+    expect(deps.executeScript).toHaveBeenCalledWith(42, [
       "content-scripts/content.js",
     ]);
   });
 
-  it("uses the tabId from the message — the popup is not a tab, so sender.tab is undefined", () => {
+  it("uses the tabId from the message — the popup is not a tab, so sender.tab is undefined", async () => {
     const deps = makeDeps();
-    handleMessage({ type: MSG.REQUEST_SCAN, tabId: 42 }, {}, deps);
+    const { background } = handleMessage({ type: MSG.REQUEST_SCAN, tabId: 42 }, {}, deps);
+    await background;
     expect(deps.executeScript).toHaveBeenCalledWith(42, [
       "content-scripts/content.js",
     ]);
@@ -186,6 +236,54 @@ describe("handleMessage — REQUEST_SCAN", () => {
     const deps = makeDeps();
     handleMessage({ type: MSG.REQUEST_SCAN }, {}, deps);
     expect(deps.executeScript).not.toHaveBeenCalled();
+  });
+});
+
+describe("handleMessage — sender policy", () => {
+  const page = { tab: { id: 3 }, url: "https://example.org/article" };
+
+  it.each([
+    MSG.REQUEST_SCAN,
+    MSG.GET_TAB_CITATIONS,
+    MSG.IMPORT_BRIDGE,
+    MSG.NATIVE_HEALTH,
+    MSG.NATIVE_IMPORT,
+    MSG.DOWNLOAD_PAPER,
+    MSG.LOAD_EMBEDDING_MODEL,
+    MSG.EMBED_FIND_SIMILAR,
+  ])("refuses %s from a content script", (type) => {
+    const sendNativeMessage = vi.fn();
+    const deps = makeDeps({ sendNativeMessage, extensionOrigin: "chrome-extension://abc/" });
+    const { sync, reply } = handleMessage({ type, tabId: 3, payload: {} }, page, deps);
+    expect(sync).toBe(true);
+    expect((reply as { ok: boolean }).ok).toBe(false);
+    expect(sendNativeMessage).not.toHaveBeenCalled();
+    expect(deps.fetch).not.toHaveBeenCalled();
+    expect(deps.executeScript).not.toHaveBeenCalled();
+  });
+
+  it("accepts the content script's own messages", () => {
+    const deps = makeDeps({ extensionOrigin: "chrome-extension://abc/" });
+    const { reply } = handleMessage(
+      { type: MSG.CITATIONS_UPDATE, payload: { url: page.url, findings: [] } },
+      page,
+      deps
+    );
+    expect((reply as { ok: boolean }).ok).toBe(true);
+    expect(deps.tabStates.has(3)).toBe(true);
+  });
+
+  it("treats an extension page opened in a tab (Options, graph) as trusted", async () => {
+    const sendNativeMessage = vi.fn((_app: string, _msg: unknown, cb: (r: unknown) => void) =>
+      cb({ ok: true })
+    );
+    const deps = makeDeps({ sendNativeMessage, extensionOrigin: "chrome-extension://abc/" });
+    handleMessage(
+      { type: MSG.NATIVE_HEALTH },
+      { tab: { id: 9 }, url: "chrome-extension://abc/options.html" },
+      deps
+    );
+    expect(sendNativeMessage).toHaveBeenCalled();
   });
 });
 
@@ -462,5 +560,35 @@ describe("handleMessage — EXPLAIN_SELECTION", () => {
     );
     expect((reply as any).ok).toBe(true);
     await new Promise((r) => setTimeout(r, 0));
+  });
+});
+
+describe("forgetTabOnNavigation", () => {
+  const stateFor = (url: string): TabState => ({
+    url,
+    title: "t",
+    findings: [],
+    pageExcerpt: "text",
+    scannedAt: 1,
+  });
+
+  it("drops the state when the tab starts loading another document", () => {
+    const states = new Map<number, TabState>([[1, stateFor("https://a.org/p")]]);
+    forgetTabOnNavigation(states, 1, { status: "loading" }, "https://b.org/");
+    expect(states.has(1)).toBe(false);
+  });
+
+  it("drops the state when Chrome hides the new URL", () => {
+    const states = new Map<number, TabState>([[1, stateFor("https://a.org/p")]]);
+    forgetTabOnNavigation(states, 1, { status: "loading" }, undefined);
+    expect(states.has(1)).toBe(false);
+  });
+
+  it("keeps the state for same-document updates and unrelated events", () => {
+    const states = new Map<number, TabState>([[1, stateFor("https://a.org/p")]]);
+    forgetTabOnNavigation(states, 1, { url: "https://a.org/p#refs" });
+    forgetTabOnNavigation(states, 1, { status: "complete" }, "https://b.org/");
+    forgetTabOnNavigation(states, 1, {}, undefined);
+    expect(states.has(1)).toBe(true);
   });
 });

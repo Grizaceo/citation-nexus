@@ -269,6 +269,11 @@ Update `src/lib/ai/prompts.test.ts` assertions that look for the old strings.
 npx tsc --noEmit
 npx vitest run
 cd agent && .venv/bin/python -m pytest -q && cd ..
+# The bridge is a separate package with its own venv. CI runs it; the
+# first round skipped it locally and shipped a red CI job.
+#   (once) cd bridge && uv venv .venv && uv pip install --python .venv/bin/python -e ".[dev]"
+cd bridge && .venv/bin/python -m pytest -q && cd ..
+python3 goldset/scripts/eval_goldset.py
 npm run build
 # WASM asset consistency (fix #1)
 find .output/chrome-mv3 -name '*.wasm' -printf '%f\n'
@@ -299,3 +304,56 @@ grep -o 'assets/[^"`]*\.wasm' .output/chrome-mv3/background.js | sort -u
   416/416 · `agent/.venv/bin/python -m pytest` 28/28 · `npm run build` ok ·
   `.output/chrome-mv3/assets/ort-wasm-simd-threaded.asyncify.wasm` exists
   and is the only `.wasm` referenced by the bundle.
+
+## Round 2 — full-branch audit (2026-11-30)
+
+A second review audited the whole branch against `master` (not only the
+round-1 commit). It confirmed round-1 items #1, #2, #4, #6, #8 and #9;
+found #3, #5, #7, #10 and #12 incomplete; and added new findings. All of
+them are fixed in the working tree; each fix has a test that fails on
+the previous code unless noted.
+
+| Sev | Finding | Fix | Files |
+|-----|---------|-----|-------|
+| P0 | CI `version-check` red: VERSION 0.3.0.0 vs package.json 0.3.1.0 | Bumped everything to **0.3.2.0** (0.3.1.0 is already tagged); split CHANGELOG into 0.3.2.0 / 0.3.1.0 | `VERSION`, `package*.json`, `CHANGELOG.md` |
+| P0 | CI `bridge` red: 4 TS patterns missing from bridge `PATTERN_SETS` | Added `arxiv.bare`, `arxiv.oldstyle`, `acl.anthology`, `citation.authoryear`; bridge added to the local gate above | `bridge/nexus_bridge/server.py` |
+| P1 | Offline-only still contacted Google: App Check (auto-refresh) initialized on every popup open | App Check + cloud AI instance created lazily on the first cloud-capable model, `isTokenAutoRefreshEnabled: false`; `only_on_device` uses a separate Firebase app that never has App Check; "Prepare on-device" uses `only_on_device`; AI requests wait for the stored offline flag; digest button starts disabled | `src/lib/ai/firebase.ts`, `client.ts`, `popup/ai.ts`, `popup/index.html` |
+| P1 | "Summarize page" could send the previous page's excerpt (tab ids survive navigation; PDF viewer has no content script) | `tabs.onUpdated`/`onRemoved` cleanup; `GET_TAB_CITATIONS` refuses state from another document; digest refuses without a matching URL | `src/lib/tab-url.ts`, `background-handler.ts`, `background.ts`, `popup/ai.ts`, `popup/main.ts` |
+| P1 | Round-1 #5 incomplete: `citation.authoryear` still quadratic via unbounded connector chain and whitespace runs (200 KB → ~18 s) | Bounded every quantifier after the name (`{0,3}` connectors, bounded separators); tests with the real hostile inputs | `src/patterns/sets/citations.ts` |
+| P1 | App Check debug token ships in the public build | Operational (see below); `wxt zip` now prints a warning with the checklist | `wxt.config.ts` |
+| P2 | Round-1 #12 incomplete: page text could close its own `<sentence>`/`<page>` tag | `quoteForPrompt()` escapes `<`/`>` in every quoted field; term moved into `<term>` | `src/lib/ai/prompts.ts` |
+| P2 | Round-1 #7 incomplete: AI answers/subjects reached the vault as live Markdown/HTML (remote images, embeds, Dataview) | `_inline_text()` escapes Markdown + HTML; http(s)-only autolinks; validated arXiv ids; dedup matches the whole `<!-- nx:… -->` comment (also fixes `nx:1` vs `nx:10`) | `agent/native_host.py` |
+| P2 | Page could force rescans (`nx:rescan` without detail) and impersonate the instance (token on `<html>`) | Rescan is a runtime message (`MSG.RESCAN_TAB`) from the background, with re-injection only as fallback; DOM handshake removed | `content.ts`, `background-handler.ts` |
+| P2 | Round-1 #3 incomplete: re-injection invalidated the live instance via WXT's ctx and left it with `isRendering` stuck → auto-rescans died after the first Rescan | Same change; all page listeners, observer and runtime listener are torn down on `ctx` invalidation | `content.ts` |
+| P2 | Page could click the Explain chip (open shadow root, no `isTrusted`) | Closed shadow root, `isTrusted` check, 1.5 s cooldown | `content.ts` |
+| P2 | Auto-rescans destroyed the user's text selection on busy pages | Automatic scans wait while a selection is active | `content.ts` |
+| P2 | `arxiv.bare` matched prices/measurements | YYMM + era-specific sequence length; currency falsifier | `citations.ts` |
+| P2 | Graph depth sign inverted (`-clip.w`): every node at the 40 px cap, no depth fade/aura; pick radius disagreed | `clip.w`; DPR-aware caps; size scale retuned; pick mirrors the shader. **Not checked visually.** | `graph/main.ts` |
+| P2 | Native host download: SSRF, no size cap, partial file treated as complete, HTML saved as .pdf | Public-address check on every redirect hop, 100 MiB / 120 s caps, temp file + atomic rename, HTML saved as `.html` | `agent/native_host.py` |
+| P3 | `tx()` resolved before commit | Resolve on `complete`, reject on `abort` | `study-log.ts` |
+| P3 | Export / vault took only 200 of up to 1000 entries | Whole log; vault in batches of 200 | `popup/history.ts` |
+| P3 | Host logged full messages, no rotation; framing errors crashed it | Logs action names only, rotates at 1 MB; `FramingError` answered, EOF exits cleanly | `agent/native_host.py` |
+| P3 | No sender validation in the background | Content scripts limited to `CITATIONS_UPDATE`, `EXPLAIN_SELECTION`, `COPY_FINDING` | `background-handler.ts` |
+| P3 | Native `lastError` ignored ("unknown error") | Converted to `{ok:false, error}` | `background.ts` |
+| P3 | Per-field config merge leaked the build's debug token into a user's project; Options required `authDomain` | Merge resets on a different `projectId`; `authDomain` optional everywhere | `src/lib/ai/config.ts` |
+| P3 | Graph: `javascript:` hrefs, stuck hover, 60 fps forever | http(s)-only links; `mouseleave` repaints; ~15 fps when idle | `graph/main.ts` |
+| P3 | `web_accessible_resources` exposed assets to every site | Removed (only extension pages read them) | `wxt.config.ts` |
+| P3 | `papers-index.json` leaked the maintainer's vault path | `source` is now a label | `public/assets/papers-index.json`, `scripts/build-paper-index.mjs` |
+| P3 | Shadow-DOM cleanup walk was O(n·depth) | Each element visited once | `content.ts` |
+| P3 | Bridge: category traversal in `/import` (mkdir before the check, string-prefix check), `/download`, `/papers`; no DNS-rebinding defence; same SSRF | Segment validation + `is_relative_to`; Host allowlist middleware; same download hardening | `bridge/nexus_bridge/server.py` |
+| P3 | Tests touched the network (happy-dom fetched `<link>` hrefs) | Resource loading disabled in `vitest.config.ts` | `vitest.config.ts` |
+| P3 | Failed embedding-model load cached until SW restart | Failure evicted from the cache | `transformer_loader.ts` |
+
+**Operational, not code (P1 — debug token):** before sharing a
+debug-token build, set per-user/per-minute quotas on the Firebase AI
+Logic API, add a billing budget alert, restrict the API key to the
+Firebase AI Logic + App Check APIs, and revoke the debug token when
+judging ends. Never upload a debug-token build to the Chrome Web Store.
+
+**Left as-is, by decision:** the bundled `papers-index.json` still lists
+the maintainer's 7,141 papers (it is what grounds the Explain answers);
+a page can still forge another install's id on `<html>` to make the
+content script back off on that page (it can strip our highlights
+anyway); the native host and bridge check resolved addresses before
+connecting, so DNS rebinding between check and connect remains a
+residual risk; stale zips in `.output/` were left untouched.

@@ -1,6 +1,6 @@
 {
   "name": "citation-nexus",
-  "version": "0.3.1.0",
+  "version": "0.3.2.0",
   "private": true,
   "description": "Chrome extension + agent bridge: detect citations (arXiv, DOI, PubMed, GitHub) and science concepts on web pages, explain them with hybrid AI (on-device first, Firebase AI Logic), expose an agentic API.",
   "type": "module",

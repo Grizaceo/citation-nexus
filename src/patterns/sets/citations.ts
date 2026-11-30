@@ -26,9 +26,18 @@ import type { PatternSet } from "../core";
 //    (`(?=[a-zA-Z'’.\-]*[a-z])` inside `(?:…){0,2}`), so every start
 //    position rescanned the whole remaining string: a 120 000-char
 //    text node took 27.5 s and froze the tab. The name is now a
-//    bounded, non-ambiguous shape with no lookahead, and the
-//    repetition over connectors is anchored by literal keywords, so
-//    the match is linear — the same input now takes ~3 ms.
+//    bounded, non-ambiguous shape with no lookahead.
+//
+//    Every quantifier that can follow a name is BOUNDED as well. An
+//    unbounded connector chain (`(?:and Jones)*`) still made each
+//    start position walk to the end of a long "Smith and Jones and
+//    Jones …" run — quadratic: 200 KB froze the tab for ~18 s. So did
+//    the adjacent whitespace runs in `[\s,]*\(?\s*` after "(Smith"
+//    followed by a long run of spaces. With at most 3 connectors and
+//    a handful of separator characters, each attempt does a constant
+//    amount of work and a scan is linear in the text length. Real
+//    citations never need more: "Smith, Jones and Lee (2020)" still
+//    matches from "Jones".
 
 /** A capitalised surname: an upper-case letter followed by a
  *  lower-case one, then up to 24 more name characters. */
@@ -36,7 +45,18 @@ const AUTHOR_NAME = "[A-Z](?:[a-z]|'[a-z])[a-zA-Z'’.\\-]{0,24}";
 
 /** "et al." / "and Smith" / "& Smith" — the multi-author cues. */
 const AUTHOR_CONNECTOR =
-  "[\\s,]+(?:et\\s+al\\.?|and\\s+" + AUTHOR_NAME + "|&\\s*" + AUTHOR_NAME + ")";
+  "[\\s,]{1,6}(?:et\\s{1,3}al\\.?|and\\s{1,3}" +
+  AUTHOR_NAME +
+  "|&\\s{0,3}" +
+  AUTHOR_NAME +
+  ")";
+
+/** At most this many connectors after the first author. */
+const MAX_CONNECTORS = 3;
+
+/** Separator between the author list and the year: a few spaces or
+ *  commas and an optional opening parenthesis. Bounded — see (2). */
+const AUTHOR_YEAR_GAP = "[\\s,]{0,6}\\(?\\s{0,3}";
 
 /** Words that are capitalised but are never an author. */
 const NOT_AN_AUTHOR =
@@ -58,7 +78,8 @@ const AUTHOR_YEAR_REGEX =
   AUTHOR_NAME +
   "(?:" +
   AUTHOR_CONNECTOR +
-  ")*[\\s,]*\\(?\\s*" +
+  `){0,${MAX_CONNECTORS}}` +
+  AUTHOR_YEAR_GAP +
   "|" +
   // B. connector citation: "Smith et al. 2020", "Smith and Jones 2019".
   "\\b(?!" +
@@ -67,7 +88,8 @@ const AUTHOR_YEAR_REGEX =
   AUTHOR_NAME +
   "(?:" +
   AUTHOR_CONNECTOR +
-  ")+[\\s,]*\\(?\\s*" +
+  `){1,${MAX_CONNECTORS}}` +
+  AUTHOR_YEAR_GAP +
   "|" +
   // C. parenthesised year: "Smith (2020)".
   "\\b(?!" +
@@ -76,7 +98,8 @@ const AUTHOR_YEAR_REGEX =
   AUTHOR_NAME +
   "(?:" +
   AUTHOR_CONNECTOR +
-  ")*[\\s,]*\\(\\s*" +
+  `){0,${MAX_CONNECTORS}}` +
+  "[\\s,]{0,6}\\(\\s{0,3}" +
   // close the non-capturing alternation group
   ")" +
   // the year, still inside the capture group
@@ -148,7 +171,15 @@ export const citationsSet: PatternSet = {
       // `arxiv.abs` winning inside "arXiv:…" and URLs (same start,
       // longer originalLength), so this only fires on truly bare
       // identifiers. Falsifiers kill the remaining obvious FPs.
-      regex: "\\b\\d{4}\\.\\d{4,5}(?:v\\d+)?\\b",
+      //
+      // The shape is validated, not just \d{4}.\d{4,5}: the first
+      // four digits are YYMM (April 2007 onwards, month 01–12), and
+      // the sequence number has 4 digits up to 2014 and 5 digits
+      // from 2015. That rejects prices and measurements such as
+      // "1299.9900" or "4096.1024", which the Explain prompt would
+      // otherwise present to the model as an arXiv paper.
+      regex:
+        "\\b(?:(?:0[7-9]|1[0-4])(?:0[1-9]|1[0-2])\\.\\d{4}|(?:1[5-9]|[2-9]\\d)(?:0[1-9]|1[0-2])\\.\\d{5})(?:v\\d+)?\\b",
       flags: "g",
       tooltip: "arXiv preprint (bare ID)",
       falsifiers: [
@@ -157,6 +188,8 @@ export const citationsSet: PatternSet = {
         // Version-ish contexts: "version 2024.1130", "release
         // 2024.1234" are CalVer/build numbers, not papers.
         { before: /(?:version|ver|release|build|revision|rev)\s*$/i },
+        // Money: "$1706.0376", "€2101.12345".
+        { before: /[$€£¥]\s*$/ },
       ],
     },
     {

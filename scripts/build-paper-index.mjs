@@ -20,7 +20,7 @@
 
 import { readdirSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 
 const VAULT = process.argv[2] ?? process.env.PAPER_VAULT ?? join(homedir(), "OBSIDIAN/VAULT");
 const SCAN_DIR = join(VAULT, "03-Research");
@@ -120,7 +120,10 @@ for (const file of walk(SCAN_DIR)) {
 }
 
 const sorted = Object.fromEntries([...papers.entries()].sort(([a], [b]) => a.localeCompare(b)));
-const out = { v: 1, source: relative(process.cwd(), VAULT), count: papers.size, papers: sorted };
+// `source` is a label, not a path: this file ships inside the public
+// extension bundle, and a relative path leaked the maintainer's
+// directory layout.
+const out = { v: 1, source: "local Obsidian vault", count: papers.size, papers: sorted };
 
 mkdirSync(new URL("../public/assets/", import.meta.url).pathname, { recursive: true });
 writeFileSync(OUT, JSON.stringify(out));

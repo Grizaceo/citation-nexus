@@ -52,6 +52,10 @@ const BODY_HTML = POPUP_HTML.slice(
   POPUP_HTML.lastIndexOf("</body>")
 ).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
 
+/** What chrome.tabs.query reports as the active tab's URL. The fake
+ *  background's stored scan state is always for example.com/paper. */
+let tabUrl = "https://example.com/paper";
+
 const CONFIG = {
   apiKey: "fake-api-key",
   authDomain: "fake.firebaseapp.com",
@@ -77,7 +81,13 @@ function stubChrome(): void {
       onChanged: { addListener: () => {} },
     },
     tabs: {
-      query: async () => [{ id: 1, title: "A Paper About Transformers" }],
+      query: async () => [
+        {
+          id: 1,
+          title: "A Paper About Transformers",
+          url: tabUrl,
+        },
+      ],
     },
     runtime: {
       sendMessage: async (msg: { type: string }) => {
@@ -182,6 +192,17 @@ describe("popup AI status chip", () => {
 });
 
 describe("popup AI page digest", () => {
+  it("refuses to send an excerpt captured from a different page", async () => {
+    const before = state.prompts.length;
+    tabUrl = "https://arxiv.org/pdf/1706.03762";
+    document.getElementById("nx-ai-digest")?.click();
+    await vi.waitFor(() => {
+      expect(chip().dataset.status).toBe("error");
+    });
+    expect(state.prompts.length).toBe(before);
+    tabUrl = "https://example.com/paper";
+  });
+
   it("reports the source the SDK returned rather than a hard-coded cloud", async () => {
     state.source = "in_cloud";
     document.getElementById("nx-ai-digest")?.click();

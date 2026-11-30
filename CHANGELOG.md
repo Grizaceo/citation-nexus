@@ -7,6 +7,8 @@ to align with the gstack-ship release workflow.
 
 ## [Unreleased]
 
+## [0.3.2.0] - 2026-11-30
+
 ### Added
 
 - **Explain selection** — selecting a passage of text on any page
@@ -15,10 +17,6 @@ to align with the gstack-ship release workflow.
   path as citations (on-device first, cloud for selections over
   ~1,500 characters, on-device only in offline-only mode). The text
   is parked in `chrome.storage.session` — it never touches disk.
-- **Grounded paper answers** — [Explain] on an arXiv identifier now
-  resolves the paper against a bundled local index (7,141 papers
-  with title, authors, year and abstract) so the model describes the
-  actual work instead of the identifier format.
 - **Study log** — every successful AI answer (explain, selection
   explain, page digest) is appended to a local IndexedDB database
   with its timestamp, page, answer text, inference source and the
@@ -57,6 +55,74 @@ to align with the gstack-ship release workflow.
   rescans are deterministic. Also added a single-instance guard
   (`<html data-nx-instance>`) so two installed copies of the
   extension can't double-inject and race each other's scans.
+
+- **Offline-only really is offline** — opening the popup initialized
+  Firebase App Check with auto-refresh, which contacted Google on every
+  open even in offline-only mode. App Check is now attached lazily,
+  right before the first request that may reach the cloud, and never
+  for on-device-only requests (which use a separate Firebase app).
+  "Prepare on-device model" no longer touches the cloud path and now
+  reports when Gemini Nano is unavailable instead of a false "ready".
+- **Summarize page could send the previous page** — scan state is now
+  dropped when a tab navigates or closes, and the digest refuses text
+  that was not captured from the page currently shown.
+- **Rescan kept working only once** — the popup's Rescan re-injected
+  the content script, which invalidated the live instance and left its
+  automatic rescans dead. Rescans are now a runtime message to the
+  running instance (re-injection only as a fallback), and every
+  listener is torn down when an instance is replaced.
+- **Author–year citations could freeze a tab** — the connector chain
+  and the separators before the year were unbounded (200 KB of
+  "Smith and Jones and …" took ~18 s). All of them are bounded now.
+- **Bare arXiv IDs** — only valid `YYMM.NNNN(N)` shapes match, so
+  prices and measurements are no longer explained as papers.
+- **Text selection on busy pages** — automatic rescans wait while text
+  is selected instead of collapsing the selection.
+- **Study graph** — node size, depth fade and hub aura were disabled by
+  an inverted depth sign; clicks now hit the node as drawn; the idle
+  graph redraws at ~15 fps.
+- **Study log** — a write is reported only after it commits; JSON
+  export and "Send to vault" take the whole log (up to 1,000 entries),
+  not just the 200 listed.
+- **Native host** — missing-host errors now reach the popup; framing
+  errors are answered instead of crashing the host; the log no longer
+  stores message bodies and rotates at 1 MB.
+- **Firebase config** — a config pasted in Options for a different
+  project no longer inherits the build's App Check token; `authDomain`
+  is optional everywhere.
+
+### Security
+
+- **Prompt quoting** — page text can no longer close the
+  `<sentence>`/`<passage>`/`<page>`/`<title>` delimiters to inject
+  instructions.
+- **Vault notes** — AI answers and page text are escaped before they
+  are written to Obsidian: no remote images, embeds, HTML or Dataview
+  queries from page-controlled text.
+- **Content script** — web pages can no longer trigger rescans,
+  impersonate the running instance, or click the Explain chip
+  (closed shadow root, trusted clicks only). The background accepts
+  only two message types from content scripts.
+- **Downloads (native host and bridge)** — URLs that resolve to
+  private, loopback or link-local addresses are refused on every
+  redirect hop; downloads are capped at 100 MiB / 120 s and written
+  atomically.
+- **Bridge** — path traversal through `category` in `/import`,
+  `/download` and `/papers` is blocked, and requests whose Host header
+  is not localhost are rejected (DNS-rebinding defence).
+- **Manifest** — `web_accessible_resources` removed; websites can no
+  longer probe for the extension through its bundled assets.
+- **Build** — `wxt zip` warns when the zip embeds an App Check debug
+  token, with the quota/budget checklist.
+
+## [0.3.1.0] - 2026-11-29
+
+### Added
+
+- **Grounded paper answers** — [Explain] on an arXiv identifier now
+  resolves the paper against a bundled local index (7,141 papers
+  with title, authors, year and abstract) so the model describes the
+  actual work instead of the identifier format.
 
 ## [0.3.0.0] - 2026-11-28
 

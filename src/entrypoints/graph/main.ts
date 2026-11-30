@@ -66,6 +66,7 @@ layout(location=4) in float aState;
 layout(location=5) in float aHub;
 uniform mat4 uMVP;
 uniform float uScale;    // device px per world unit at depth 1
+uniform float uDpr;      // device px per CSS px
 uniform float uPass;
 out vec4 vColor;
 out float vAlpha;
@@ -75,11 +76,16 @@ out float vDepth;
 void main() {
   vec4 clip = uMVP * vec4(aPos, 1.0);
   gl_Position = clip;
-  float dist = max(1.0, -clip.w);
+  // With this projection (m[11] = -1), clip.w is the distance in
+  // front of the camera: positive for visible points. (It was negated
+  // here before, which pinned every sprite at the 40 px cap and
+  // disabled the size-by-weight, depth fade and hub aura.)
+  float dist = max(1.0, clip.w);
   vDepth = dist;
   // Aura pass draws a ~3.2x larger sprite so the halo can spill.
   float extent = (uPass > 0.5) ? 3.2 : 1.0;
-  gl_PointSize = clamp(aSize * extent * uScale / dist, 3.0, 40.0);
+  // Caps are in CSS px, so the look is the same on HiDPI screens.
+  gl_PointSize = clamp(aSize * extent * uScale / dist, 3.0 * uDpr, 40.0 * extent * uDpr);
   vColor = vec4(aColor, aAlpha);
   vAlpha = aAlpha;
   vState = aState;
@@ -168,7 +174,7 @@ out float vDepth;
 void main() {
   vec4 clip = uMVP * vec4(aPos, 1.0);
   gl_Position = clip;
-  vDepth = max(1.0, -clip.w);
+  vDepth = max(1.0, clip.w);
   vColor = aColor;
   vAlpha = aAlpha;
 }`;
@@ -241,6 +247,7 @@ const starProg = program(STAR_VS, STAR_FS);
 const pointLoc = {
   mvp: gl.getUniformLocation(pointProg, "uMVP"),
   scale: gl.getUniformLocation(pointProg, "uScale"),
+  dpr: gl.getUniformLocation(pointProg, "uDpr"),
   pass: gl.getUniformLocation(pointProg, "uPass"),
   aPos: gl.getAttribLocation(pointProg, "aPos"),
   aSize: gl.getAttribLocation(pointProg, "aSize"),
@@ -346,6 +353,8 @@ let needsUpload = true;
 let starVbo: WebGLBuffer | null = null;
 let starCount = 0;
 let frameTime = 0;
+/** Set by camera-only changes (zoom) that need a redraw but no sim. */
+let camMoved = false;
 
 // Camera: orbit yaw/pitch + distance. Graphium-style turntable.
 let camYaw = 0.6;
@@ -501,7 +510,9 @@ function tick(): void {
 // Node vertex: pos3, size1, color3, alpha1, state1, hub1 = 10 floats.
 // Sprite world size keeps Graphium-like proportions: typical nodes
 // land around 5–14 px radius on screen after perspective.
-const NODE_SIZE_SCALE = 0.22; // n.r * this * 2 ≈ sprite world width
+// 0.32 puts a weight-1 node at ~5 px radius and a heavy hub at ~11 px
+// at the default camera distance (420), as intended above.
+const NODE_SIZE_SCALE = 0.32; // n.r * this * 2 ≈ sprite world width
 let pointVbo: WebGLBuffer | null = null;
 let lineVbo: WebGLBuffer | null = null;
 let pointCount = 0;
@@ -626,6 +637,7 @@ function drawPoints(pass: number, m: Mat4): void {
   // gl_PointSize is device px: scale by drawing-buffer height.
   const projScale = (gl.drawingBufferHeight / 2) / Math.tan((FOV * Math.PI) / 360);
   gl.uniform1f(pointLoc.scale, projScale);
+  gl.uniform1f(pointLoc.dpr, dpr);
   gl.bindBuffer(gl.ARRAY_BUFFER, pointVbo);
   bindPointAttribs({ pos: 0, size: 3, color: 4, alpha: 7, state: 8, hub: 9 });
   gl.drawArrays(gl.POINTS, 0, pointCount);
@@ -709,10 +721,24 @@ function drawLabels(m: Mat4): void {
   }
 }
 
+/** While nothing moves, only the starfield's slow "breathing"
+ *  changes between frames, so the idle graph redraws at ~15 fps
+ *  instead of the display rate. Any interaction or a running
+ *  simulation goes back to full rate immediately. */
+const IDLE_FRAME_INTERVAL_S = 1 / 15;
+let lastDrawAt = 0;
+
 function frame(): void {
   if (contextLost) return; // restored handler reloads the page
   const now = performance.now() / 1000;
+  const active = alpha >= 0.01 || dragging !== null || panning || needsUpload || camMoved;
+  if (!active && now - lastDrawAt < IDLE_FRAME_INTERVAL_S) {
+    requestAnimationFrame(frame);
+    return;
+  }
   frameTime = now;
+  lastDrawAt = now;
+  camMoved = false;
   // A few sim ticks per frame while hot — settles fast, stays cheap.
   for (let i = 0; i < 3; i++) tick();
   // Skip the GPU re-upload while the sim is idle and nothing changed.
@@ -735,12 +761,16 @@ function pick(mx: number, my: number): SimNode | null {
     const p = project(m, n.x, n.y, n.z);
     if (!p) continue;
     const d = Math.hypot(n.sx - mx, n.sy - my);
-    // Sprite CSS radius ≈ worldSize/2 * (H/2)/(tan·depth) / 2 … plus pad.
+    // The sprite's drawn size, in CSS px, computed exactly as the
+    // vertex shader does (same depth, same 3–40 px clamp), so a click
+    // on the visible edge of a node selects it. 7 px minimum radius
+    // keeps small, distant nodes clickable.
     const worldW = n.r * NODE_SIZE_SCALE * 2;
-    const apparent = Math.max(
-      7,
-      (worldW * (H / 2)) / (2 * tanHalf * Math.max(1, p.w))
+    const diameter = Math.min(
+      40,
+      Math.max(3, (worldW * (H / 2)) / (tanHalf * Math.max(1, p.w)))
     );
+    const apparent = Math.max(7, diameter / 2);
     if (d <= apparent && d < bestD) {
       best = n;
       bestD = d;
@@ -823,7 +853,13 @@ canvas.addEventListener("mouseup", (e) => {
 });
 
 canvas.addEventListener("mouseleave", () => {
+  if (!hover) return;
   hover = null;
+  // Repaint without the hover highlight; otherwise it stays stuck on
+  // the node until the next unrelated upload.
+  refreshStates();
+  needsUpload = true;
+  canvas.style.cursor = "grab";
 });
 
 canvas.addEventListener(
@@ -831,6 +867,7 @@ canvas.addEventListener(
   (e) => {
     e.preventDefault();
     camDist = Math.max(CAM_MIN, Math.min(CAM_MAX, camDist * (1 + e.deltaY * 0.001)));
+    camMoved = true;
   },
   { passive: false }
 );
@@ -849,7 +886,10 @@ function select(n: SimNode | null): void {
   const meta = n.meta?.arxivId ?? n.meta?.term ?? n.meta?.url ?? "";
   detailMeta.textContent = meta;
   detailLinks.replaceChildren();
-  if (n.meta?.url) {
+  // Only web links: the URL comes from the study log (ultimately from
+  // a page), and a `javascript:` or `chrome-extension:` href would run
+  // or open with this page's privileges when clicked.
+  if (n.meta?.url && /^https?:\/\//i.test(n.meta.url)) {
     const a = document.createElement("a");
     a.href = n.meta.url;
     a.target = "_blank";

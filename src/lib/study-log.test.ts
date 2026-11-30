@@ -68,6 +68,27 @@ describe("study log", () => {
     expect(all.some((e) => e.subject === "entry-0")).toBe(false);
   });
 
+  it("reports a write as failed when its transaction aborts after the request succeeded", async () => {
+    // A readwrite transaction can abort after `add` succeeds (quota
+    // exceeded, the database closing for an upgrade). The entry is
+    // then NOT stored, so the caller must not be told it was.
+    const realAdd = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function (
+      this: IDBObjectStore,
+      ...args: Parameters<IDBObjectStore["add"]>
+    ) {
+      const req = realAdd.apply(this, args);
+      req.addEventListener("success", () => this.transaction.abort());
+      return req;
+    };
+    try {
+      await expect(recordStudyEntry(entry({ ts: 1000 }))).rejects.toBeDefined();
+    } finally {
+      IDBObjectStore.prototype.add = realAdd;
+    }
+    expect(await countStudyEntries()).toBe(0);
+  });
+
   it("pruneStudyEntries is a no-op below the cap", async () => {
     await recordStudyEntry(entry({ ts: 1000 }));
     const removed = await pruneStudyEntries(MAX_STORED_ENTRIES);

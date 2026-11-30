@@ -20,6 +20,14 @@ const PAUSED_KEY = "nx.paused.v1";
 // popup's "Show citation keywords" checkbox.
 const KEYWORDS_KEY = "nx.keywords.v1";
 
+/** Shape of a Chrome extension id (32 letters a–p). */
+const EXTENSION_ID = /^[a-p]{32}$/;
+
+/** Minimum gap between two "Explain selection" sends. A click is a
+ *  user gesture, so this only guards against double-clicks and key
+ *  repeat on the focused chip. */
+const EXPLAIN_COOLDOWN_MS = 1500;
+
 export default defineContentScript({
   matches: ["<all_urls>"],
   runAt: "document_idle",
@@ -35,78 +43,39 @@ export default defineContentScript({
     // means no findings reach the popup; the page still gets its
     // highlights.
     try {
-      // Single-instance guard. If two copies of the extension are
-      // installed (e.g. a stable build plus an unpacked dev build,
-      // or a reload race), each would inject its own content
-      // script — and the second scan runs on a DOM already
-      // fragmented by the first one's <mark> highlights, silently
-      // dropping findings and overwriting the good scan in the
-      // popup. Isolated worlds share the DOM, so a dataset flag on
-      // <html> is an atomic check-and-set on the main thread.
-      // The marker dies with the page, so navigations and
-      // extension reloads are unaffected.
-      const rootEl = document.documentElement;
-
-      // REQUEST_SCAN re-injects this file into a tab that already
-      // has a content script running. The re-injected copy must not
-      // scan again on its own (that would fragment the DOM twice),
-      // but it MUST still trigger a scan somewhere — otherwise the
-      // popup's Rescan button and the 30s auto-rescan are silent
-      // no-ops on every page that already has the content script,
-      // and the popup stays at 0 findings after the service worker
-      // is suspended and its tabStates map is wiped.
+      // Single-instance guard — across INSTALLS of the extension.
       //
-      // Handshake: the new copy pings; the instance that is already
-      // running answers with a pong. Pong → ask that instance to
-      // rescan and bail out. No pong → the previous instance is gone
-      // (the extension was reloaded, which invalidates its context
-      // but leaves the DOM flag behind) → take the page over.
-      const RESCAN_EVENT = "nx:rescan";
-      const PING_EVENT = "nx:ping";
-      const PONG_EVENT = "nx:pong";
-      // Per-instance token, so a pong from an unrelated listener (or
-      // a page script that replayed the dataset attribute) is not
-      // mistaken for our own running instance.
-      const instanceToken = `${Date.now().toString(36)}-${Math.random()
-        .toString(36)
-        .slice(2)}`;
-
-      if (rootEl?.dataset.nxInstance) {
-        const currentToken = rootEl.dataset.nxToken ?? "";
-        let primaryAlive = false;
-        const onPong = (e: Event) => {
-          const detail = (e as CustomEvent).detail as
-            | { token?: string }
-            | undefined;
-          if (detail?.token && detail.token === currentToken) {
-            primaryAlive = true;
-          }
-        };
-        document.addEventListener(PONG_EVENT, onPong, { once: true });
-        try {
-          document.dispatchEvent(
-            new CustomEvent(PING_EVENT, { detail: { token: currentToken } })
-          );
-        } catch {
-          /* CustomEvent unavailable — treat as "no live instance" */
-        }
-        document.removeEventListener(PONG_EVENT, onPong);
-        if (primaryAlive) {
-          try {
-            document.dispatchEvent(
-              new CustomEvent(RESCAN_EVENT, { detail: { token: currentToken } })
-            );
-          } catch {
-            /* ignore */
-          }
-          return;
-        }
-        // The previous instance is no longer alive — take the page
-        // over and scan it ourselves.
+      // If two copies of Citation Nexus are installed (a stable build
+      // plus an unpacked dev build), each injects its own content
+      // script into every page. Both would wrap the same sentences,
+      // each one's scan would unwrap the other's marks, and their
+      // MutationObservers would keep re-triggering each other. The
+      // first copy to arrive claims the page by writing its extension
+      // id on <html>; a copy from a different install backs off.
+      //
+      // A re-injection of THIS extension's script always takes over.
+      // It only happens when no live instance answered the popup's
+      // rescan message (extension reloaded or updated, or the tab
+      // predates the install), and WXT's ContentScriptContext
+      // invalidates any older instance as soon as the new one is
+      // constructed — the old one then tears its listeners and
+      // observer down (see the ctx.onInvalidated hooks below).
+      //
+      // A live instance is asked to rescan with a runtime message
+      // (MSG.RESCAN_TAB), which only this extension can send. The
+      // previous design used DOM events and a token published on
+      // <html>; the page could read the token, fake the running
+      // instance and trigger unlimited rescans.
+      const rootEl = document.documentElement;
+      const ourId = chrome.runtime?.id ?? "";
+      const owner = rootEl?.dataset.nxInstance ?? "";
+      if (owner && ourId && owner !== ourId && EXTENSION_ID.test(owner)) {
+        return;
       }
       if (rootEl) {
-        rootEl.dataset.nxInstance = "1";
-        rootEl.dataset.nxToken = instanceToken;
+        rootEl.dataset.nxInstance = ourId || "1";
+        // Left behind by builds before 0.3.2.0.
+        delete rootEl.dataset.nxToken;
       }
 
       const registry = getDefaultRegistry();
@@ -135,8 +104,10 @@ export default defineContentScript({
             );
           }
         });
-      chrome.storage.onChanged.addListener(
-        (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      const onPausedChange = (
+        changes: Record<string, chrome.storage.StorageChange>,
+        area: string
+      ) => {
           if (area !== "local") return;
           if (!(PAUSED_KEY in changes)) return;
           const newVal = changes[PAUSED_KEY].newValue === true;
@@ -153,8 +124,9 @@ export default defineContentScript({
             // Resume: kick a fresh scan immediately.
             runScan();
           }
-        }
-      );
+      };
+      chrome.storage.onChanged.addListener(onPausedChange);
+      ctx.onInvalidated(() => chrome.storage.onChanged.removeListener(onPausedChange));
 
       // Keyword-highlight flag: same shape as the pause flag.
       // Default false — the page is visually quiet by default,
@@ -167,8 +139,10 @@ export default defineContentScript({
         .then((v: Record<string, unknown>) => {
           showKeywords = v[KEYWORDS_KEY] === true;
         });
-      chrome.storage.onChanged.addListener(
-        (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      const onKeywordsChange = (
+        changes: Record<string, chrome.storage.StorageChange>,
+        area: string
+      ) => {
           if (area !== "local") return;
           if (!(KEYWORDS_KEY in changes)) return;
           const newVal = changes[KEYWORDS_KEY].newValue === true;
@@ -177,8 +151,9 @@ export default defineContentScript({
           // (Sentence wrappers are always emitted, so toggling
           //  on adds keyword spans; toggling off removes them.)
           runScan();
-        }
-      );
+      };
+      chrome.storage.onChanged.addListener(onKeywordsChange);
+      ctx.onInvalidated(() => chrome.storage.onChanged.removeListener(onKeywordsChange));
 
       /** Remove every <mark.nx-sentence> and <span.nx-highlight>
        *  we previously inserted. Walks shadow roots too, mirroring
@@ -203,6 +178,12 @@ export default defineContentScript({
         addParents(root.querySelectorAll("mark.nx-sentence"));
         addParents(root.querySelectorAll("span.nx-highlight"));
         // Shadow roots (open only; closed roots are browser-inaccessible).
+        // Each element is visited exactly once: a shadow root
+        // contributes its top-level children, which the walk then
+        // descends like any other subtree. (Pushing
+        // `shadowRoot.querySelectorAll("*")` AND every element's
+        // children visited an element once per ancestor inside the
+        // shadow tree — quadratic on deep components.)
         const stack: Element[] = [root];
         while (stack.length) {
           const el = stack.pop();
@@ -210,10 +191,7 @@ export default defineContentScript({
           if (el.shadowRoot) {
             addParents(el.shadowRoot.querySelectorAll("mark.nx-sentence"));
             addParents(el.shadowRoot.querySelectorAll("span.nx-highlight"));
-            // Continue walking inside the shadow.
-            for (const c of Array.from(el.shadowRoot.querySelectorAll("*"))) {
-              stack.push(c);
-            }
+            for (const c of Array.from(el.shadowRoot.children)) stack.push(c);
           }
           for (const c of Array.from(el.children)) stack.push(c);
         }
@@ -251,8 +229,9 @@ export default defineContentScript({
         // becomes null and any further sendMessage throws "Extension
         // context invalidated". Skip the whole run in that case —
         // a fresh content script from the new build will replace us
-        // on the next page load.
-        if (!chrome.runtime?.id) return;
+        // on the next page load. `ctx.isInvalid` also covers the case
+        // where a newer copy of this script took the page over.
+        if (ctx.isInvalid || !chrome.runtime?.id) return;
         // Restore pristine text before scanning: the scanner skips
         // text inside our own nx-sentence/nx-highlight wrappers, so
         // scanning a previously-highlighted DOM silently drops the
@@ -312,10 +291,15 @@ export default defineContentScript({
       // explain path used for citations (on-device first, cloud
       // fallback for long selections).
       //
-      // The chip lives in a shadow root so page CSS can't restyle
-      // or hide it, and it renders above everything else.
+      // The chip lives in a CLOSED shadow root so page CSS can't
+      // restyle or hide it and page scripts can't reach the button
+      // (an open root let a page call `.click()` on it). The click
+      // handler also requires a trusted (user-generated) event: a
+      // page must not be able to plant a selection of its choosing
+      // and open the popup on it by itself.
       let selHost: HTMLElement | null = null;
       let selPending = false;
+      let lastExplainAt = 0;
 
       function hideSelectionChip(): void {
         selHost?.remove();
@@ -327,7 +311,7 @@ export default defineContentScript({
           selHost = document.createElement("div");
           selHost.style.cssText =
             "position:fixed;z-index:2147483647;pointer-events:none;";
-          const shadow = selHost.attachShadow({ mode: "open" });
+          const shadow = selHost.attachShadow({ mode: "closed" });
           shadow.innerHTML = `
             <style>
               button {
@@ -345,11 +329,15 @@ export default defineContentScript({
             </style>
             <button type="button" title="Explain this passage with AI">Explain</button>
           `;
-          shadow.querySelector("button")?.addEventListener("click", () => {
+          shadow.querySelector("button")?.addEventListener("click", (e) => {
+            if (!e.isTrusted) return;
+            const now = Date.now();
+            if (now - lastExplainAt < EXPLAIN_COOLDOWN_MS) return;
             const sel = window.getSelection();
             const text = normalizeSelection(sel?.toString() ?? "");
             hideSelectionChip();
-            if (!text || !chrome.runtime?.id) return;
+            if (!text || ctx.isInvalid || !chrome.runtime?.id) return;
+            lastExplainAt = now;
             try {
               chrome.runtime.sendMessage({
                 type: MSG.EXPLAIN_SELECTION,
@@ -403,8 +391,13 @@ export default defineContentScript({
         }
       }
 
+      // Page listeners go through ctx.addEventListener: they are
+      // removed when this instance is invalidated (extension reload,
+      // or a newer copy taking the page over), so a dead instance
+      // never keeps showing its own chip next to the live one's.
+      //
       // Debounced: selectionchange fires on every caret move.
-      document.addEventListener("selectionchange", () => {
+      ctx.addEventListener(document, "selectionchange", () => {
         if (selPending) return;
         selPending = true;
         ctx.setTimeout(() => {
@@ -414,44 +407,58 @@ export default defineContentScript({
       });
       // Hide when the user scrolls — the chip's fixed position
       // would detach from the selection.
-      window.addEventListener(
-        "scroll",
-        () => hideSelectionChip(),
-        { passive: true, capture: true }
-      );
+      ctx.addEventListener(window, "scroll", () => hideSelectionChip(), {
+        passive: true,
+        capture: true,
+      });
       // Escape dismisses the chip.
-      document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") hideSelectionChip();
+      ctx.addEventListener(document, "keydown", (e) => {
+        if ((e as KeyboardEvent).key === "Escape") hideSelectionChip();
       });
+      ctx.onInvalidated(() => hideSelectionChip());
 
-      // ── Rescan handshake ─────────────────────────────────
-      // A re-injected copy of this script (triggered by the popup's
-      // Rescan button or the empty-state auto-rescan) pings us
-      // instead of scanning on its own. Answer the ping, and act on
-      // a rescan request.
-      document.addEventListener(PING_EVENT, (e: Event) => {
-        const detail = (e as CustomEvent).detail as { token?: string } | undefined;
-        // Only answer a ping that names the token we published on
-        // <html>; a stale token means the page was taken over by
-        // another instance and we are the stale one.
-        if (!detail?.token || detail.token !== instanceToken) return;
-        try {
-          document.dispatchEvent(
-            new CustomEvent(PONG_EVENT, { detail: { token: instanceToken } })
-          );
-        } catch {
-          /* ignore */
-        }
-      });
-      document.addEventListener(RESCAN_EVENT, (e: Event) => {
-        const detail = (e as CustomEvent).detail as { token?: string } | undefined;
-        if (detail?.token && detail.token !== instanceToken) return;
-        if (isPaused) {
-          clearHighlights();
-          return;
-        }
+      // ── Rescan on request ────────────────────────────────
+      // The popup's Rescan button and its empty-state auto-rescan go
+      // through the background, which messages this instance
+      // directly. chrome.runtime messages reach a content script only
+      // from its own extension, so a page cannot trigger scans (the
+      // old DOM-event handshake let it force one per event).
+      const onRuntimeMessage = (
+        message: unknown,
+        _sender: chrome.runtime.MessageSender,
+        sendResponse: (response: unknown) => void
+      ): void => {
+        if ((message as { type?: string } | null)?.type !== MSG.RESCAN_TAB) return;
+        if (ctx.isInvalid) return;
         runScan();
-      });
+        sendResponse({ ok: true });
+      };
+      chrome.runtime.onMessage?.addListener(onRuntimeMessage);
+      ctx.onInvalidated(() => chrome.runtime.onMessage?.removeListener(onRuntimeMessage));
+
+      /** True while the user has text selected. Automatic rescans
+       *  unwrap and re-wrap the highlight marks, which collapses a
+       *  selection that starts or ends inside one (and the Explain
+       *  chip with it); on pages that mutate constantly (clocks,
+       *  ads, live feeds) that made selecting text nearly impossible.
+       *  Automatic scans wait until the selection is gone. */
+      function userIsSelecting(): boolean {
+        const sel = window.getSelection();
+        return !!sel && !sel.isCollapsed && sel.rangeCount > 0;
+      }
+
+      /** Run an automatic (not user-requested) scan after `delay`,
+       *  postponing it while the user is selecting text. */
+      function scheduleAutoScan(delay: number, onRun?: () => void): void {
+        ctx.setTimeout(() => {
+          if (userIsSelecting()) {
+            scheduleAutoScan(800, onRun);
+            return;
+          }
+          onRun?.();
+          runScan();
+        }, delay);
+      }
 
       // First pass: scan whatever's in the DOM at document_idle.
       runScan();
@@ -461,7 +468,7 @@ export default defineContentScript({
       // common case. Use ctx.setTimeout so the timer is auto-cleared
       // if the context is invalidated (extension reload) — otherwise
       // the timer keeps firing against a dead runtime.
-      ctx.setTimeout(runScan, 2000);
+      scheduleAutoScan(2000);
 
       // Third pass: MutationObserver for SPAs that mutate later
       // (e.g. arxiv's MathJax re-render, infinite scroll). We
@@ -471,15 +478,15 @@ export default defineContentScript({
       let pending = false;
       const observer = new MutationObserver(() => {
         if (isRendering) return;
-        if (!chrome.runtime?.id) return;
+        if (ctx.isInvalid || !chrome.runtime?.id) return;
         if (pending) return;
         pending = true;
-        ctx.setTimeout(() => {
+        scheduleAutoScan(800, () => {
           pending = false;
-          runScan();
-        }, 800);
+        });
       });
       observer.observe(document.body, { childList: true, subtree: true });
+      ctx.onInvalidated(() => observer.disconnect());
 
       // Also re-scan on URL change (SPA route change).
       // ctx.setInterval auto-clears on context invalidation, so this

@@ -170,7 +170,12 @@ whole database can be wiped by uninstalling the extension.
 Firebase AI Logic requires [App Check](https://firebase.google.com/docs/app-check),
 which is enabled for the AI Logic API on all Firebase projects
 since 2 November 2026. The extension uses App Check to prove it
-is the app it claims to be.
+is the app it claims to be. App Check is set up lazily: only right
+before the first request that may reach the cloud, and never in
+offline-only mode. Opening the popup, preparing the on-device model
+or running an on-device-only request does not contact App Check.
+The token exchange itself carries no page content — only the
+App Check credential.
 
 The remaining parts of the extension — the scanner, the popup,
 the local vault, the bridge — stay local. The extension itself
@@ -230,7 +235,7 @@ concepts) is general-audience, not directed at minors.
 
 Material changes will be committed to the public repository
 with a clear changelog entry. The current version is pinned
-to the `v0.3.0.0` release.
+to the `v0.3.2.0` release.
 
 ## Contact
 

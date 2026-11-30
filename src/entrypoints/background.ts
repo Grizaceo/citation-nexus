@@ -2,7 +2,7 @@
 // Owns tab state, popup ↔ content messaging, and bridge to local HTTP server.
 
 import type { Finding } from "@/patterns/core";
-import { handleMessage, MSG } from "@/lib/background-handler";
+import { forgetTabOnNavigation, handleMessage, MSG } from "@/lib/background-handler";
 import { PENDING_SELECTION_KEY } from "@/lib/selection";
 import {
   loadModel,
@@ -13,13 +13,26 @@ import {
 export default defineBackground(() => {
   const tabStates = new Map<number, import("@/lib/background-handler").TabState>();
 
+  // Scan state belongs to a document, not to a tab id: forget it when
+  // the tab navigates elsewhere or closes, so the popup never shows —
+  // or sends to the cloud — text from the previous page.
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    forgetTabOnNavigation(tabStates, tabId, changeInfo, tab?.url);
+  });
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    tabStates.delete(tabId);
+  });
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const deps = {
       tabStates,
+      extensionOrigin: chrome.runtime.getURL(""),
       fetch: globalThis.fetch.bind(globalThis),
       clipboard: navigator.clipboard,
       executeScript: (tabId: number, files: string[]) =>
         chrome.scripting.executeScript({ target: { tabId }, files }),
+      sendTabMessage: (tabId: number, message: unknown) =>
+        chrome.tabs.sendMessage(tabId, message, { frameId: 0 }),
       sendNativeMessage: (
         application: string,
         message: unknown,
@@ -29,11 +42,20 @@ export default defineBackground(() => {
         // pass `unknown` (a strict superset) and cast at the
         // boundary. The actual message shape is enforced by the
         // native host's own JSON contract.
-        chrome.runtime.sendNativeMessage(
-          application,
-          message as object,
-          callback
-        ),
+        chrome.runtime.sendNativeMessage(application, message as object, (response) => {
+          // When the host is missing, crashes or exits, Chrome calls
+          // back with no response and sets lastError. Turn that into
+          // the host's own error shape so the popup can say why
+          // ("Specified native messaging host not found.") instead of
+          // a bare "unknown error". Reading lastError also keeps Chrome
+          // from logging "Unchecked runtime.lastError".
+          const err = chrome.runtime.lastError;
+          if (err) {
+            callback({ ok: false, error: err.message ?? "native host unavailable" });
+            return;
+          }
+          callback(response ?? { ok: false, error: "native host sent no response" });
+        }),
       // Embedding model wiring. The loader does its own dynamic
       // import of @huggingface/transformers; the WASM is extracted
       // by wxt-plugins/transformers-wasm.ts so the bundle stays

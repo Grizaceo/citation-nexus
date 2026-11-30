@@ -121,12 +121,18 @@ export class HybridAiClient {
    * button does exactly that.
    *
    * The progress callback receives a 0..1 fraction.
+   *
+   * Uses `only_on_device`: preparing the local model has nothing to do
+   * with the cloud, so it must not attach App Check (network traffic)
+   * — that matters in offline-only mode. It also makes the SDK throw
+   * when Gemini Nano is unavailable instead of silently reporting
+   * success, as it does in the `prefer_*` modes.
    */
   async prepareOnDevice(
     onProgress: (progress: number) => void
   ): Promise<void> {
     try {
-      const model = await this.deps.createModel("prefer_on_device");
+      const model = await this.deps.createModel("only_on_device");
       await model.initializeDeviceModel(onProgress);
     } catch (err) {
       throw classifyAiError(err);

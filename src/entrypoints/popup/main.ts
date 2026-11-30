@@ -34,6 +34,10 @@ async function loadTab(): Promise<void> {
   const res = await chrome.runtime.sendMessage({
     type: MSG.GET_TAB_CITATIONS,
     tabId: tab.id,
+    // Lets the background refuse state scanned from a previous
+    // document in this tab. Undefined when Chrome hides the URL, in
+    // which case the stored state is returned as before.
+    url: tab.url,
   });
   if (!res?.ok) {
     setSub("Background not ready");

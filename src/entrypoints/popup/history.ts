@@ -20,6 +20,7 @@ import {
   clearStudyEntries,
   countStudyEntries,
   HISTORY_LIMIT,
+  MAX_STORED_ENTRIES,
   listStudyEntries,
   type StudyEntry,
 } from "@/lib/study-log";
@@ -111,8 +112,14 @@ function downloadJson(entries: StudyEntry[]): void {
   URL.revokeObjectURL(url);
 }
 
+/** Entries sent to the native host per message. The whole log can
+ *  hold MAX_STORED_ENTRIES answers of several KB each; smaller batches
+ *  keep every message well under the host's per-request cap. */
+const VAULT_BATCH = 200;
+
 async function exportJson(): Promise<void> {
-  const entries = await listStudyEntries(HISTORY_LIMIT);
+  // The whole log, not just what the History list shows.
+  const entries = await listStudyEntries(MAX_STORED_ENTRIES);
   downloadJson(entries);
   setStatus(`Exported ${entries.length} entr${entries.length === 1 ? "y" : "ies"}.`);
 }
@@ -122,26 +129,34 @@ async function sendToVault(): Promise<void> {
   VAULT_BTN.disabled = true;
   setStatus("Sending to vault…");
   try {
-    const entries = await listStudyEntries(HISTORY_LIMIT);
+    const entries = await listStudyEntries(MAX_STORED_ENTRIES);
     if (entries.length === 0) {
       setStatus("Nothing to send — the log is empty.");
       return;
     }
-    const res = await chrome.runtime.sendNativeMessage(NATIVE_HOST, {
-      action: "log_study",
-      request: { entries },
-    });
-    // The host's log_study action returns {ok, written, skipped,
-    // root} at the top level (unlike the bridge-forwarding actions,
-    // which nest under `data`).
-    if (res?.ok) {
+    let written = 0;
+    let skipped = 0;
+    let root = "";
+    for (let i = 0; i < entries.length; i += VAULT_BATCH) {
+      const res = await chrome.runtime.sendNativeMessage(NATIVE_HOST, {
+        action: "log_study",
+        request: { entries: entries.slice(i, i + VAULT_BATCH) },
+      });
+      // The host's log_study action returns {ok, written, skipped,
+      // root} at the top level (unlike the bridge-forwarding actions,
+      // which nest under `data`).
+      if (!res?.ok) {
+        setStatus(
+          `Vault error after ${written} written: ${res?.error ?? "native host unavailable"}`
+        );
+        return;
+      }
       const d = (res.data ?? res) as Record<string, unknown>;
-      setStatus(
-        `Vault: ${d.written ?? 0} written, ${d.skipped ?? 0} already there — ${d.root ?? ""}`
-      );
-    } else {
-      setStatus(`Vault error: ${res?.error ?? "native host unavailable"}`);
+      written += Number(d.written ?? 0);
+      skipped += Number(d.skipped ?? 0);
+      root = String(d.root ?? root);
     }
+    setStatus(`Vault: ${written} written, ${skipped} already there — ${root}`);
   } catch (e) {
     setStatus(
       `Vault unavailable: ${e instanceof Error ? e.message : String(e)} (is the native host installed?)`

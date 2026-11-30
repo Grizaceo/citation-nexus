@@ -9,7 +9,9 @@
 //   1. Initializes the Firebase web app from the resolved config.
 //   2. Initializes App Check — the debug provider when a debug token
 //      is configured (accepted for hackathon submissions), the
-//      reCAPTCHA Enterprise provider otherwise.
+//      reCAPTCHA Enterprise provider otherwise. Lazily: only before
+//      the first request that may reach the cloud, never in
+//      offline-only mode.
 //   3. Creates the hybrid generative model for a given inference mode
 //      and adapts it to the `ModelHandle` interface.
 //
@@ -18,8 +20,19 @@
 //   - https://firebase.google.com/docs/ai-logic/hybrid/web/get-started
 //   - https://firebase.google.com/docs/ai-logic/hybrid/web/configuration-options
 
-import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode } from "firebase/ai";
-import { getApp, getApps, initializeApp, type FirebaseOptions } from "firebase/app";
+import {
+  getAI,
+  getGenerativeModel,
+  GoogleAIBackend,
+  InferenceMode,
+  type AI,
+} from "firebase/ai";
+import {
+  getApps,
+  initializeApp,
+  type FirebaseApp,
+  type FirebaseOptions,
+} from "firebase/app";
 import {
   initializeAppCheck,
   CustomProvider,
@@ -43,6 +56,20 @@ const MODE_MAP: Record<RouteMode, InferenceMode> = {
  *  page is a fresh context on every open, so this guard is per-page,
  *  not per-extension). */
 let appCheckInitialized = false;
+
+/**
+ * Name of the secondary Firebase app used for on-device-only requests.
+ *
+ * App Check has to be initialized BEFORE `getAI()` on an app — the AI
+ * service reads it once, at construction. But initializing App Check
+ * is itself network traffic (a token exchange with
+ * content-firebaseappcheck.googleapis.com, or the reCAPTCHA Enterprise
+ * script from www.google.com). Offline-only mode must not cause any of
+ * that, so the `only_on_device` path gets its own app instance that
+ * never has App Check attached: it only ever talks to Chrome's
+ * built-in model, which needs no token.
+ */
+const ON_DEVICE_APP_NAME = "nexus-on-device";
 
 /**
  * Build the Firebase web options from our config.
@@ -88,8 +115,51 @@ function providerFor(siteKey?: string): AppCheckOptions["provider"] {
   });
 }
 
+/** The default app if it exists, otherwise a fresh one. Looked up by
+ *  name: `getApps().length > 0` is not enough because the on-device
+ *  app may be the only one initialized so far. */
+function appNamed(options: FirebaseOptions, name?: string): FirebaseApp {
+  const wanted = name ?? "[DEFAULT]";
+  const existing = getApps().find((a) => a.name === wanted);
+  if (existing) return existing;
+  return name ? initializeApp(options, name) : initializeApp(options);
+}
+
+/**
+ * Attach App Check to the cloud app. Runs at most once per page, and
+ * only right before the first request that may reach the cloud.
+ *
+ * `isTokenAutoRefreshEnabled: false` keeps the SDK from fetching (and
+ * then periodically refreshing) a token in the background: a token is
+ * requested only when a cloud request actually needs one.
+ */
+function ensureAppCheck(app: FirebaseApp, config: NexusFirebaseConfig): void {
+  if (appCheckInitialized) return;
+  // The debug provider is opt-in via this global; it must be set
+  // BEFORE initializeAppCheck() runs. Passing the token STRING makes
+  // the SDK use that exact token (the one registered in the Firebase
+  // console). Passing `true` would make it mint a new, unregistered
+  // token and every request would fail App Check.
+  if (config.appCheckDebugToken) {
+    (
+      self as unknown as { FIREBASE_APPCHECK_DEBUG_TOKEN: string | boolean }
+    ).FIREBASE_APPCHECK_DEBUG_TOKEN = config.appCheckDebugToken;
+  }
+  initializeAppCheck(app, {
+    provider: providerFor(config.appCheckSiteKey),
+    isTokenAutoRefreshEnabled: false,
+  });
+  appCheckInitialized = true;
+}
+
 /**
  * Create the Firebase-backed dependencies for the hybrid client.
+ *
+ * Creating the deps performs no network I/O: it only registers the
+ * Firebase app (a synchronous, in-memory step). App Check and the
+ * cloud-capable AI instance are created lazily by `createModel()` the
+ * first time a mode other than `only_on_device` is requested, so a
+ * popup opened in offline-only mode never contacts Google.
  *
  * The model instances are cached per inference mode: the SDK docs
  * recommend reusing a `GenerativeModel` for its lifetime, and
@@ -99,35 +169,34 @@ function providerFor(siteKey?: string): AppCheckOptions["provider"] {
 export async function createFirebaseDeps(
   config: NexusFirebaseConfig
 ): Promise<AiDeps> {
-  const app = getApps().length > 0 ? getApp() : initializeApp(toFirebaseOptions(config));
-
-  if (!appCheckInitialized) {
-    // The debug provider is opt-in via this global; it must be set
-    // BEFORE initializeAppCheck() runs. Passing the token STRING makes
-    // the SDK use that exact token (the one registered in the Firebase
-    // console). Passing `true` would make it mint a new, unregistered
-    // token and every request would fail App Check.
-    if (config.appCheckDebugToken) {
-      (
-        self as unknown as { FIREBASE_APPCHECK_DEBUG_TOKEN: string | boolean }
-      ).FIREBASE_APPCHECK_DEBUG_TOKEN = config.appCheckDebugToken;
-    }
-    initializeAppCheck(app, {
-      provider: providerFor(config.appCheckSiteKey),
-      isTokenAutoRefreshEnabled: true,
-    });
-    appCheckInitialized = true;
-  }
-
-  const ai = getAI(app, { backend: new GoogleAIBackend() });
+  const options = toFirebaseOptions(config);
   const cache = new Map<RouteMode, ModelHandle>();
+  let cloudAi: AI | null = null;
+  let onDeviceAi: AI | null = null;
+
+  function aiFor(mode: RouteMode): AI {
+    if (mode === "only_on_device") {
+      if (!onDeviceAi) {
+        onDeviceAi = getAI(appNamed(options, ON_DEVICE_APP_NAME), {
+          backend: new GoogleAIBackend(),
+        });
+      }
+      return onDeviceAi;
+    }
+    if (!cloudAi) {
+      const app = appNamed(options);
+      ensureAppCheck(app, config);
+      cloudAi = getAI(app, { backend: new GoogleAIBackend() });
+    }
+    return cloudAi;
+  }
 
   return {
     async createModel(mode: RouteMode): Promise<ModelHandle> {
       const cached = cache.get(mode);
       if (cached) return cached;
 
-      const model = getGenerativeModel(ai, { mode: MODE_MAP[mode] });
+      const model = getGenerativeModel(aiFor(mode), { mode: MODE_MAP[mode] });
       const handle: ModelHandle = {
         async initializeDeviceModel(onProgress: (progress: number) => void) {
           await model.initializeDeviceModel(onProgress);

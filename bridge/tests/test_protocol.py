@@ -33,7 +33,7 @@ def client(monkeypatch, tmp_path_factory):
         mp.setattr(server, "DEFAULT_VAULT_ROOT", tmp)
         mp.setattr(server, "PAPERS_ROOT", tmp / "papers")
         from fastapi.testclient import TestClient
-        yield TestClient(server.app)
+        yield TestClient(server.app, base_url="http://127.0.0.1:3002")
 
 
 def test_health_returns_version(client):
@@ -307,3 +307,59 @@ def test_papers_listing(client, monkeypatch):
 def test_papers_listing_empty_when_no_papers(client):
     r = client.get("/papers")
     assert r.json()["count"] == 0
+
+
+# ── Hardening: Host header, path traversal, SSRF ─────────────────────
+
+
+def test_rejects_a_foreign_host_header(client):
+    # A page that rebinds its own domain to 127.0.0.1 arrives with its
+    # domain in the Host header.
+    r = client.get("/health", headers={"host": "evil.example:3002"})
+    assert r.status_code == 403
+
+
+def test_accepts_localhost_host_headers(client):
+    for host in ("127.0.0.1:3002", "localhost:3002", "[::1]:3002", "localhost"):
+        assert client.get("/health", headers={"host": host}).status_code == 200
+
+
+@pytest.mark.parametrize("category", ["../../escape", "..", ".hidden", "a/b", "a\\b"])
+def test_import_refuses_a_category_outside_the_vault(client, category):
+    import nexus_bridge.server as server
+
+    r = client.post(
+        "/import",
+        json={"category": category, "patternId": "doi", "text": "10.1/x"},
+    )
+    assert r.json()["ok"] is False
+    # Nothing was created outside the vault (mkdir used to run first).
+    assert not (server.DEFAULT_VAULT_ROOT.parent / "escape").exists()
+
+
+@pytest.mark.parametrize("category", ["../../escape", "..", ".hidden", "a/b"])
+def test_download_refuses_a_category_outside_the_vault(client, category):
+    r = client.post(
+        "/download",
+        json={"url": "https://arxiv.org/pdf/1", "category": category, "filename": "x", "format": "pdf"},
+    )
+    assert r.json()["ok"] is False
+
+
+def test_papers_listing_refuses_traversal(client):
+    assert client.get("/papers", params={"category": "../.."}).status_code == 400
+
+
+def test_download_refuses_private_addresses(client, monkeypatch):
+    import nexus_bridge.server as server
+
+    monkeypatch.setattr(server, "_resolve_ips", lambda host: ["169.254.169.254"])
+    called = []
+    monkeypatch.setattr(server.httpx, "stream", lambda *a, **kw: called.append(a))
+    r = client.post(
+        "/download",
+        json={"url": "http://metadata.example/latest", "category": "citation", "filename": "x", "format": "html"},
+    )
+    assert r.json()["ok"] is False
+    assert "non-public" in r.json()["error"]
+    assert called == []

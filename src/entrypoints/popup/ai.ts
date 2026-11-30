@@ -47,6 +47,7 @@ import {
   type NexusFirebaseConfig,
 } from "@/lib/ai/config";
 import { createFirebaseDeps } from "@/lib/ai/firebase";
+import { sameDocumentUrl } from "@/lib/tab-url";
 import { statusForSource, type StatusKind } from "@/lib/ai/status";
 import { AI_OFFLINE_KEY, MSG, type TabState } from "./state";
 
@@ -78,6 +79,20 @@ let configPromise: Promise<NexusFirebaseConfig | null> | null = null;
 
 /** Offline-only mode. Read from storage on load, written on toggle. */
 let offlineOnly = false;
+
+/** Settles once the stored offline-only flag has been read. Until
+ *  then `offlineOnly` holds its default (false), so a click that
+ *  lands in the first milliseconds after the popup opens would be
+ *  routed as if cloud were allowed. Every AI request awaits this
+ *  through `routeOptions()`. */
+let offlineLoaded: Promise<void> = Promise.resolve();
+
+/** The routing options for a request, read only after the stored
+ *  offline-only flag is known. */
+async function routeOptions(): Promise<{ offlineOnly: boolean }> {
+  await offlineLoaded;
+  return { offlineOnly };
+}
 
 // ── Status chip ───────────────────────────────────────────────
 // The chip's states are defined in @/lib/ai/status (pure, unit-
@@ -236,7 +251,7 @@ async function handleExplain(detail: ExplainDetail): Promise<void> {
         pageTitle: tab.title,
         ...(resolvedPaper ? { resolvedPaper } : {}),
       },
-      { offlineOnly }
+      await routeOptions()
     );
     paintSourceStatus(result);
     renderResult(detail.term, result);
@@ -278,20 +293,34 @@ async function handleDigest(): Promise<void> {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) throw new AiError("No active tab.", "unknown");
+    // The digest sends page text to the cloud, so it must be the text
+    // of THIS page. Without the tab's URL there is no way to tell the
+    // stored excerpt apart from one captured on a previous page in
+    // the same tab — refuse rather than guess.
+    if (!tab.url) {
+      throw new AiError(
+        "Can't confirm which page this is. Open the popup from the toolbar icon and try again.",
+        "unknown"
+      );
+    }
     const res = await chrome.runtime.sendMessage({
       type: MSG.GET_TAB_CITATIONS,
       tabId: tab.id,
+      url: tab.url,
     });
     if (!res?.ok) throw new AiError("Background not ready.", "unknown");
     const tabState = res.state as TabState;
-    if (!tabState.pageExcerpt) {
-      throw new AiError("No page text captured for this tab.", "unknown");
+    if (!tabState.pageExcerpt || !sameDocumentUrl(tabState.url, tab.url)) {
+      throw new AiError(
+        "No page text captured for this page yet. Press Rescan and try again.",
+        "unknown"
+      );
     }
     const client = await getClient();
     const result = await client.digest(
       tabState.pageExcerpt,
       tabState.title,
-      { offlineOnly }
+      await routeOptions()
     );
     // The digest is cloud-only by design, but the chip reports what
     // the SDK actually did — same rule as the explain path.
@@ -419,7 +448,7 @@ async function handleExplainSelection(payload: SelectionPayload): Promise<void> 
     const client = await getClient();
     const result = await client.explainPassage(
       { text: payload.text, pageTitle: payload.pageTitle },
-      { offlineOnly }
+      await routeOptions()
     );
     paintSourceStatus(result);
     renderResult("Selected passage", result);
@@ -520,7 +549,7 @@ export function initAiSection(): void {
   // within a user gesture, and a user activation expires after a
   // few seconds. If the "Prepare on-device model" click had to
   // await a cold Firebase start-up (reading the config from
-  // storage, spinning up the app, initializing App Check), the
+  // storage, spinning up the app), the
   // activation would be gone by the time the model was created and
   // the download would be refused.
   //
@@ -530,6 +559,11 @@ export function initAiSection(): void {
   // initializeDeviceModel(). A failure here is not fatal — the
   // config may simply not be set yet, and the "not configured"
   // chip covers that case.
+  //
+  // This prewarm performs no network I/O: App Check (a token
+  // exchange with Google) is attached lazily, right before the first
+  // request that may reach the cloud — never in offline-only mode.
+  // See createFirebaseDeps() in @/lib/ai/firebase.
   void getClient().catch(() => {
     /* handled by loadConfigStatus() */
   });
@@ -538,8 +572,11 @@ export function initAiSection(): void {
   // are usable, so it must be applied before any button is enabled:
   // otherwise the digest button could be briefly clickable in
   // offline-only mode.
+  offlineLoaded = loadOffline().catch(() => {
+    /* unreadable storage: keep the default and the UI as rendered */
+  });
   void (async () => {
-    await loadOffline();
+    await offlineLoaded;
     await loadConfigStatus();
     await loadPendingSelection();
   })();

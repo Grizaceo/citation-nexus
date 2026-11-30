@@ -162,6 +162,23 @@ describe("HybridAiClient.prepareOnDevice", () => {
     expect(progress).toHaveBeenCalledWith(0.5);
     expect(progress).toHaveBeenCalledWith(1);
   });
+
+  it("asks for an on-device-only model so no cloud setup runs", async () => {
+    const modes: string[] = [];
+    const deps: AiDeps = {
+      async createModel(mode) {
+        modes.push(mode);
+        return {
+          async initializeDeviceModel() {},
+          async generateContent() {
+            return { text: "" };
+          },
+        };
+      },
+    };
+    await new HybridAiClient(deps).prepareOnDevice(() => {});
+    expect(modes).toEqual(["only_on_device"]);
+  });
 });
 
 describe("classifyAiError", () => {

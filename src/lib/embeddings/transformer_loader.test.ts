@@ -9,6 +9,10 @@ import { _resetModelCache, loadModel, loadModelAndReport } from "@/lib/embedding
  *
  * The mocks below return a 384-dim Float32Array per call so the
  * downstream code is exercised. */
+/** How many upcoming pipeline() calls should fail (a model download
+ *  that errors out). Reset before every test. */
+let pipelineFailures = 0;
+
 function mockPipelineModule() {
   const fakeEmbed = (text: string) => {
     // Deterministic 384-dim embedding derived from the text. Not
@@ -29,7 +33,13 @@ function mockPipelineModule() {
     });
   };
 
-  const pipeline = vi.fn(async () => fakeEmbed);
+  const pipeline = vi.fn(async () => {
+    if (pipelineFailures > 0) {
+      pipelineFailures -= 1;
+      throw new Error("network error while downloading the model");
+    }
+    return fakeEmbed;
+  });
 
   return {
     pipeline,
@@ -41,6 +51,7 @@ function mockPipelineModule() {
 }
 
 beforeEach(() => {
+  pipelineFailures = 0;
   _resetModelCache();
   vi.resetModules();
   // Re-mock the transformers module for every test (vi.resetModules
@@ -49,6 +60,13 @@ beforeEach(() => {
 });
 
 describe("loadModel", () => {
+  it("retries after a failed load instead of caching the failure", async () => {
+    pipelineFailures = 1;
+    await expect(loadModel("multilingual")).rejects.toThrow("network error");
+    const embed = await loadModel("multilingual");
+    expect(typeof embed).toBe("function");
+  });
+
   it("dynamic-imports the library and returns an embedder function", async () => {
     const embed = await loadModel("multilingual");
     expect(typeof embed).toBe("function");

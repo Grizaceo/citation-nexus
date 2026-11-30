@@ -43,6 +43,25 @@ describe("citationsSet — bare arXiv ID", () => {
     expect(got).toContain("2401.01234v3");
   });
 
+  it("accepts the 4-digit (2007–2014) and 5-digit (2015+) eras", () => {
+    for (const id of ["0704.0001", "1412.6980", "1501.00001", "2312.11805"]) {
+      expect(findingsIn(`See ${id} for details.`)).toContain(id);
+    }
+  });
+
+  it("rejects numbers that are not a valid YYMM.NNNN(N) identifier", () => {
+    for (const text of [
+      "The laptop costs 1299.9900 pesos.", // month 99
+      "Buffer of 4096.1024 bytes.", // month 96
+      "Measured 0612.1234 mm.", // before April 2007
+      "Old 1412.69801 sequence.", // 5 digits before 2015
+      "New 2101.1234 sequence.", // 4 digits after 2014
+      "Paid $1706.0376 today.", // money
+    ]) {
+      expect(findingsIn(text).filter((s) => /\d{4}\.\d/.test(s))).toEqual([]);
+    }
+  });
+
   it("does not double-report inside arXiv: prefix", () => {
     const got = findingsIn("We cite arXiv:1706.03762 here.");
     expect(got.filter((s) => s.includes("1706.03762"))).toHaveLength(1);
@@ -161,6 +180,38 @@ describe("citationsSet — author-year", () => {
     findingsIn(hostile);
     const elapsed = performance.now() - t0;
     expect(elapsed).toBeLessThan(1000);
+  });
+
+  // The "A-" input above never reaches the connector chain or the
+  // separator before the year. These do: with unbounded `(?:and X)*`
+  // and `[\s,]*\(?\s*`, each start position walked to the end of
+  // the run (quadratic — 200 KB froze the tab for ~18 s). The regex is
+  // run directly so the timing measures the pattern, not the DOM.
+  it.each([
+    ["an 'and' connector chain", "Smith" + " and Jones".repeat(20000)],
+    ["an '&' connector chain", "Smith" + " & Jones".repeat(20000)],
+    ["a ', and' connector chain", "Smith" + ", and Jo".repeat(20000)],
+    ["a delimited name followed by a long blank run", "(Smith" + " ".repeat(200000)],
+  ])("matches %s in linear time", (_name, hostile) => {
+    const p = citationsSet.patterns.find((x) => x.id === "citation.authoryear")!;
+    const re = new RegExp(p.regex as string, p.flags);
+    const t0 = performance.now();
+    for (const _ of hostile.matchAll(re)) {
+      /* drain */
+    }
+    expect(performance.now() - t0).toBeLessThan(250);
+  });
+
+  it("still matches multi-author citations within the connector bound", () => {
+    for (const [text, expected] of [
+      ["see Smith and Jones (2019) for", "Smith and Jones (2019"],
+      ["by Smith, Jones and Lee 2020.", "Jones and Lee 2020"],
+      ["(Smith & Jones, 2021)", "Smith & Jones, 2021"],
+      ["Ng and Lee and Kim et al. 2018 show", "Ng and Lee and Kim et al. 2018"],
+    ] as const) {
+      const got = findingsIn(text);
+      expect(got).toContain(expected);
+    }
   });
 });
 

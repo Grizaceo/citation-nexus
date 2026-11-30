@@ -19,7 +19,7 @@ server = importlib.import_module("nexus_bridge.server")
 def client():
     from fastapi.testclient import TestClient
 
-    return TestClient(server.app)
+    return TestClient(server.app, base_url="http://127.0.0.1:3002")
 
 
 def test_health(client):

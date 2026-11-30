@@ -23,6 +23,7 @@
 
 export interface NexusFirebaseConfig {
   apiKey: string;
+  /** Optional: defaults to `<projectId>.firebaseapp.com`. */
   authDomain: string;
   projectId: string;
   storageBucket?: string;
@@ -81,13 +82,24 @@ export function firebaseConfigFromStorage(
 }
 
 /** Merge config layers, later layers winning. Returns null when the
- *  result is not usable (missing apiKey / projectId / appId). */
+ *  result is not usable (missing apiKey / projectId / appId).
+ *
+ *  Fields are merged one by one only WITHIN a Firebase project. A layer
+ *  that names a different `projectId` replaces everything before it:
+ *  otherwise a user who pastes their own project's config into the
+ *  Options page would silently inherit the build's App Check debug
+ *  token (or site key, bucket, sender id) — sending the build's secret
+ *  to their project and getting App Check failures that are hard to
+ *  explain. */
 export function mergeFirebaseConfig(
   ...layers: Array<Partial<NexusFirebaseConfig> | undefined>
 ): NexusFirebaseConfig | null {
-  const merged: Partial<NexusFirebaseConfig> = {};
+  let merged: Partial<NexusFirebaseConfig> = {};
   for (const layer of layers) {
     if (!layer) continue;
+    if (layer.projectId && merged.projectId && layer.projectId !== merged.projectId) {
+      merged = {};
+    }
     for (const [k, v] of Object.entries(layer)) {
       if (typeof v === "string" && v.length > 0) {
         (merged as Record<string, string>)[k] = v;
@@ -113,11 +125,14 @@ export function mergeFirebaseConfig(
   };
 }
 
-/** Is this config good enough to talk to Firebase AI Logic? */
+/** Is this config good enough to talk to Firebase AI Logic?
+ *
+ *  Same rule as `mergeFirebaseConfig`: apiKey, projectId and appId.
+ *  `authDomain` is optional — the client derives
+ *  `<projectId>.firebaseapp.com` when it is absent — so requiring it
+ *  here made the Options page reject configs the popup accepts. */
 export function isFirebaseConfigComplete(
   cfg: Partial<NexusFirebaseConfig> | null | undefined
 ): boolean {
-  return Boolean(
-    cfg && cfg.apiKey && cfg.projectId && cfg.appId && cfg.authDomain
-  );
+  return Boolean(cfg && cfg.apiKey && cfg.projectId && cfg.appId);
 }

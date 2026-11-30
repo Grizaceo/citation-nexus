@@ -46,7 +46,8 @@ const DB_NAME = "citation-nexus-study";
 const DB_VERSION = 1;
 const STORE = "entries";
 
-/** Newest-first cap for UI listings and vault exports. */
+/** Newest-first cap for the History list in the popup. Exports (JSON,
+ *  vault) take the whole log — up to MAX_STORED_ENTRIES. */
 export const HISTORY_LIMIT = 200;
 
 /**
@@ -123,6 +124,16 @@ function openDb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
+/**
+ * Run one request in its own transaction and resolve with its result
+ * once the transaction has COMMITTED.
+ *
+ * A request's `success` fires before the commit; a readwrite
+ * transaction can still abort after it (quota exceeded, the database
+ * closing for a version change), and the write is then lost. Resolving
+ * on `complete` — and rejecting on `abort` — means a caller that was
+ * told "recorded" really has its entry on disk.
+ */
 function tx<T>(
   mode: IDBTransactionMode,
   run: (store: IDBObjectStore) => IDBRequest<T>
@@ -132,9 +143,15 @@ function tx<T>(
       new Promise<T>((resolve, reject) => {
         const t = db.transaction(STORE, mode);
         const req = run(t.objectStore(STORE));
-        req.onsuccess = () => resolve(req.result);
+        let result: T;
+        req.onsuccess = () => {
+          result = req.result;
+        };
         req.onerror = () => reject(req.error);
-        t.onerror = () => reject(t.error);
+        t.oncomplete = () => resolve(result);
+        t.onerror = () => reject(t.error ?? req.error);
+        t.onabort = () =>
+          reject(t.error ?? new Error("study log transaction aborted"));
       })
   );
 }
@@ -219,6 +236,7 @@ export async function listStudyEntries(
     };
     req.onerror = () => reject(req.error);
     t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error ?? new Error("study log transaction aborted"));
   });
 }
 
