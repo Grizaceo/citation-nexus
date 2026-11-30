@@ -49,12 +49,23 @@ const STORE = "entries";
 /** Newest-first cap for UI listings and vault exports. */
 export const HISTORY_LIMIT = 200;
 
+/**
+ * Hard cap on how many entries the database keeps.
+ *
+ * `HISTORY_LIMIT` only caps what we *list* — without a second cap the
+ * store grew forever, silently accumulating every answer the user ever
+ * asked for (each one potentially several KB). The oldest entries are
+ * pruned on write.
+ */
+export const MAX_STORED_ENTRIES = 1000;
+
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
   if (!dbPromise) {
     const opening: Promise<IDBDatabase> = new Promise<IDBDatabase>(
       (resolve, reject) => {
+        let settled = false;
         const req = indexedDB.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = () => {
           const db = req.result;
@@ -66,8 +77,40 @@ function openDb(): Promise<IDBDatabase> {
             store.createIndex("ts", "ts", { unique: false });
           }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (settled) {
+            // We already gave up on this open (blocked); don't leak
+            // the connection.
+            db.close();
+            return;
+          }
+          // Another context (another extension page, another tab) may
+          // upgrade the schema. If we keep this handle, our cached
+          // promise points at a stale connection that refuses every
+          // operation. Close it and drop the cache so the next call
+          // reopens against the new version.
+          db.onversionchange = () => {
+            db.close();
+            if (dbPromise === opening) dbPromise = null;
+          };
+          settled = true;
+          resolve(db);
+        };
+        req.onerror = () => {
+          settled = true;
+          reject(req.error);
+        };
+        req.onblocked = () => {
+          // Another context holds an older version open. Don't hang
+          // the caller forever waiting for it to close.
+          settled = true;
+          reject(
+            new Error(
+              `study log database upgrade blocked by another context`
+            )
+          );
+        };
       }
     ).catch((err) => {
       // Don't cache a failure — a transient error shouldn't poison
@@ -107,7 +150,52 @@ export async function recordStudyEntry(
   const id = (await tx<IDBValidKey>("readwrite", (s) =>
     s.add(full)
   )) as number;
+  // Keep the database bounded. This is best-effort: a pruning failure
+  // must never fail the write that just succeeded.
+  try {
+    await pruneStudyEntries();
+  } catch {
+    /* ignore */
+  }
   return { ...full, id };
+}
+
+/**
+ * Delete the oldest entries until at most `max` remain.
+ *
+ * Returns the number of entries removed. Safe to call when the store
+ * is already small (it does nothing).
+ */
+export async function pruneStudyEntries(
+  max = MAX_STORED_ENTRIES
+): Promise<number> {
+  const db = await openDb();
+  return new Promise<number>((resolve, reject) => {
+    const t = db.transaction(STORE, "readwrite");
+    const store = t.objectStore(STORE);
+    let removed = 0;
+    const countReq = store.count();
+    countReq.onsuccess = () => {
+      let excess = countReq.result - max;
+      if (excess <= 0) return;
+      // Oldest first: the "ts" index is ascending, and equal
+      // timestamps fall back to the (monotonic) primary key.
+      const req = store.index("ts").openCursor(null, "next");
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor || excess <= 0) return;
+        cursor.delete();
+        excess -= 1;
+        removed += 1;
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    };
+    countReq.onerror = () => reject(countReq.error);
+    t.oncomplete = () => resolve(removed);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  });
 }
 
 /** Newest-first listing, capped at `limit`. */

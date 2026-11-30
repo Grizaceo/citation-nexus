@@ -3,6 +3,87 @@
 
 import type { PatternSet } from "../core";
 
+// ── Author–year citation building blocks ─────────────────────────
+//
+// The author–year pattern is the lowest-precision one in the set, so
+// it is built from named parts rather than one unreadable literal.
+//
+// Two properties matter:
+//
+// 1. It must require a *citation cue*. The old shape matched any
+//    capitalised word next to a year, so "Build 2024", "Windows
+//    2020" and "React 2020" all became citations. A citation is now
+//    only recognised when one of these holds:
+//      A. the author is delimited — "(Smith, 2020)", "[Smith 2020]",
+//         ", Smith 2020" (the opening delimiter is matched by a
+//         zero-width lookbehind so it stays out of the finding text);
+//      B. a connector is present — "et al.", "and Jones", "& Jones";
+//      C. the year is parenthesised — "Smith (2020)".
+//    A bare "Word 2024" is no longer a citation.
+//
+// 2. It must not backtrack catastrophically. The old regex nested
+//    unbounded quantifiers inside a bounded repetition
+//    (`(?=[a-zA-Z'’.\-]*[a-z])` inside `(?:…){0,2}`), so every start
+//    position rescanned the whole remaining string: a 120 000-char
+//    text node took 27.5 s and froze the tab. The name is now a
+//    bounded, non-ambiguous shape with no lookahead, and the
+//    repetition over connectors is anchored by literal keywords, so
+//    the match is linear — the same input now takes ~3 ms.
+
+/** A capitalised surname: an upper-case letter followed by a
+ *  lower-case one, then up to 24 more name characters. */
+const AUTHOR_NAME = "[A-Z](?:[a-z]|'[a-z])[a-zA-Z'’.\\-]{0,24}";
+
+/** "et al." / "and Smith" / "& Smith" — the multi-author cues. */
+const AUTHOR_CONNECTOR =
+  "[\\s,]+(?:et\\s+al\\.?|and\\s+" + AUTHOR_NAME + "|&\\s*" + AUTHOR_NAME + ")";
+
+/** Words that are capitalised but are never an author. */
+const NOT_AN_AUTHOR =
+  "January|February|March|April|May|June|July|August|September|October|November|December|" +
+  "Fig(?:ure)?|Table|Eq(?:uation)?|Section|Chapter|Algorithm|Appendix|" +
+  "The|This|These|Those|It|Its|We|Our|Their|They|He|She|" +
+  "In|On|For|As|At|By|To|From|With|Without|After|Before|During|Since|Until|" +
+  "Between|Among|Within|Across|Per|Via|vs|etc|e\\.g|i\\.e|" +
+  "No|Vol|Issue|Part|Step|Phase|Stage|Round|Version|Release|Copyright|All|Rights|Reserved";
+
+const AUTHOR_YEAR_REGEX =
+  // The capture group spans the citation body (including the year)
+  // but not the opening delimiter, which the lookbehind consumes.
+  "((?:" +
+  // A. delimited citation: "(Smith, 2020)", "[Smith 2020]".
+  "(?<=[(\\[,]\\s{0,12})\\b(?!" +
+  NOT_AN_AUTHOR +
+  ")" +
+  AUTHOR_NAME +
+  "(?:" +
+  AUTHOR_CONNECTOR +
+  ")*[\\s,]*\\(?\\s*" +
+  "|" +
+  // B. connector citation: "Smith et al. 2020", "Smith and Jones 2019".
+  "\\b(?!" +
+  NOT_AN_AUTHOR +
+  ")" +
+  AUTHOR_NAME +
+  "(?:" +
+  AUTHOR_CONNECTOR +
+  ")+[\\s,]*\\(?\\s*" +
+  "|" +
+  // C. parenthesised year: "Smith (2020)".
+  "\\b(?!" +
+  NOT_AN_AUTHOR +
+  ")" +
+  AUTHOR_NAME +
+  "(?:" +
+  AUTHOR_CONNECTOR +
+  ")*[\\s,]*\\(\\s*" +
+  // close the non-capturing alternation group
+  ")" +
+  // the year, still inside the capture group
+  "(?:19|20)\\d{2}[a-z]?" +
+  // close the capture group
+  ")";
+
 export const citationsSet: PatternSet = {
   id: "citations",
   name: "Citations",
@@ -85,7 +166,20 @@ export const citationsSet: PatternSet = {
       // Pre-2007 arXiv identifiers: "hep-th/9901001",
       // "math.GT/0309136", "cond-mat/0501001". Archive prefix is
       // lowercase/dotted, ID is exactly 7 digits (YYMMNNN).
-      regex: "\\b[a-zA-Z][a-zA-Z.-]{1,20}/\\d{7}\\b",
+      //
+      // The archive prefix must come from the known arXiv archive
+      // list. The previous shape (`[a-zA-Z][a-zA-Z.-]{1,20}/\d{7}`)
+      // matched ANY word followed by a slash and seven digits, so
+      // "example.com/1234567", "docs/1234567", "src/main/1234567"
+      // and "USD/1234567" all became arXiv findings with an
+      // arxiv.org/pdf link.
+      regex:
+        "\\b(?:(?:math|cond-mat|physics|q-bio|q-fin)(?:\\.[A-Za-z][A-Za-z-]{0,11})?|" +
+        "hep-th|hep-ph|hep-ex|hep-lat|hep-an|hep-qc|hep-phi|hep-ef|" +
+        "astro-ph|gr-qc|quant-ph|nucl-th|nucl-ex|nucl-an|cs|nlin|" +
+        "chao-dyn|solv-int|patt-sol|adap-org|comp-gas|alg-geom|dg-ga|" +
+        "funct-an|q-alg|mtrl-th|supr-con|chem-ph|acc-phys|ao-sci|" +
+        "bayes-an|plasm-ph|atom-ph|cmp-lg)/\\d{7}\\b",
       flags: "g",
       tooltip: "arXiv preprint (legacy ID)",
       falsifiers: [
@@ -114,13 +208,11 @@ export const citationsSet: PatternSet = {
       priority: -1,
       // "Smith et al. (2020)", "(Smith et al., 2020)", "Smith and
       // Jones 2019". Inherently lower precision than identifier
-      // patterns — it fires on any Capitalized Name adjacent to a
-      // year — so it sits at negative priority (loses every
-      // overlap) and carries aggressive exclusions for the words
-      // that most often precede a year without being authors:
-      // months, structural nouns, and common sentence openers.
-      regex:
-        "\\b(?!January|February|March|April|May|June|July|August|September|October|November|December|Fig(?:ure)?|Table|Eq(?:uation)?|Section|Chapter|Algorithm|Appendix|The|This|These|Those|It|Its|We|Our|Their|They|He|She|In|On|For|As|At|By|To|From|With|Without|After|Before|During|Since|Until|Between|Among|Within|Across|Per|Via|vs|etc|e\\.g|i\\.e|No|Vol|Issue|Part|Step|Phase|Stage|Round|Version|Release|Copyright|All|Rights|Reserved)\\b[A-Z](?=[a-zA-Z'’.\\-]*[a-z])[a-zA-Z'’.\\-]{1,25}(?:\\s+(?:et\\s+al\\.?|and\\s+[A-Z](?=[a-zA-Z'’.\\-]*[a-z])[a-zA-Z'’.\\-]{1,25}|&\\s*[A-Z](?=[a-zA-Z'’.\\-]*[a-z])[a-zA-Z'’.\\-]{1,25})){0,2}\\s*(?:\\(\\s*|\\[\\s*|,\\s*|\\s+)(?:19|20)\\d{2}[a-z]?\\s*\\)?",
+      // patterns — it sits at negative priority (loses every
+      // overlap) and only fires when an explicit citation cue is
+      // present (delimiter, connector, or parenthesised year). See
+      // the building blocks above for the full rationale.
+      regex: AUTHOR_YEAR_REGEX,
       flags: "g",
       tooltip: "Author–year citation",
       falsifiers: [

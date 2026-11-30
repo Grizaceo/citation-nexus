@@ -69,6 +69,27 @@ describe("citationsSet — old-style arXiv", () => {
     const got = findingsIn("See math.GT/0309136 for the proof.");
     expect(got).toContain("math.GT/0309136");
   });
+
+  it("detects a sub-archive prefix", () => {
+    const got = findingsIn("See cond-mat.stat-mech/0501001 for the proof.");
+    expect(got).toContain("cond-mat.stat-mech/0501001");
+  });
+
+  it("does not treat any word/1234567 as an arXiv id", () => {
+    // The old shape matched any word followed by a slash and seven
+    // digits, so these all became arXiv findings with an
+    // arxiv.org/pdf link.
+    for (const text of [
+      "See example.com/1234567 for details",
+      "Open docs/1234567 in the repo",
+      "The path src/main/1234567 was removed",
+      "USD/1234567 exchange rate",
+      "See notes/1234567 for details",
+    ]) {
+      const got = findingsIn(text);
+      expect(got.filter((s) => s.includes("/1234567"))).toEqual([]);
+    }
+  });
 });
 
 describe("citationsSet — ACL Anthology", () => {
@@ -108,6 +129,38 @@ describe("citationsSet — author-year", () => {
   it("does not fire on bare 'In 2020'", () => {
     const got = findingsIn("In 2020 the field shifted toward transformers.");
     expect(got).not.toContain("In 2020");
+  });
+
+  it("does not fire on a product name followed by a year", () => {
+    // A bare "Capitalised Word YYYY" is not a citation — the old
+    // shape matched every one of these.
+    for (const text of [
+      "Build 2024 shipped",
+      "Windows 2020 was a release",
+      "React 2020 conference",
+      "Github 2020 changed everything",
+      "Python 1999 release",
+    ]) {
+      const got = findingsIn(text);
+      expect(got.filter((s) => /\d{4}/.test(s))).toEqual([]);
+    }
+  });
+
+  it("does not include a trailing parenthesis in the finding", () => {
+    const got = findingsIn("As shown by (Smith et al., 2020) the result holds.");
+    const finding = got.find((s) => s.includes("2020"));
+    expect(finding).toBeDefined();
+    expect(finding).not.toMatch(/\)$/);
+  });
+
+  it("scans a long adversarial text node in linear time", () => {
+    // The old regex had nested unbounded quantifiers: a 120 000-char
+    // node took 27.5 s and froze the tab. This guards the regression.
+    const hostile = "A-".repeat(60000);
+    const t0 = performance.now();
+    findingsIn(hostile);
+    const elapsed = performance.now() - t0;
+    expect(elapsed).toBeLessThan(1000);
   });
 });
 

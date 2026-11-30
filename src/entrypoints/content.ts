@@ -46,8 +46,68 @@ export default defineContentScript({
       // The marker dies with the page, so navigations and
       // extension reloads are unaffected.
       const rootEl = document.documentElement;
-      if (rootEl?.dataset.nxInstance) return;
-      if (rootEl) rootEl.dataset.nxInstance = "1";
+
+      // REQUEST_SCAN re-injects this file into a tab that already
+      // has a content script running. The re-injected copy must not
+      // scan again on its own (that would fragment the DOM twice),
+      // but it MUST still trigger a scan somewhere — otherwise the
+      // popup's Rescan button and the 30s auto-rescan are silent
+      // no-ops on every page that already has the content script,
+      // and the popup stays at 0 findings after the service worker
+      // is suspended and its tabStates map is wiped.
+      //
+      // Handshake: the new copy pings; the instance that is already
+      // running answers with a pong. Pong → ask that instance to
+      // rescan and bail out. No pong → the previous instance is gone
+      // (the extension was reloaded, which invalidates its context
+      // but leaves the DOM flag behind) → take the page over.
+      const RESCAN_EVENT = "nx:rescan";
+      const PING_EVENT = "nx:ping";
+      const PONG_EVENT = "nx:pong";
+      // Per-instance token, so a pong from an unrelated listener (or
+      // a page script that replayed the dataset attribute) is not
+      // mistaken for our own running instance.
+      const instanceToken = `${Date.now().toString(36)}-${Math.random()
+        .toString(36)
+        .slice(2)}`;
+
+      if (rootEl?.dataset.nxInstance) {
+        const currentToken = rootEl.dataset.nxToken ?? "";
+        let primaryAlive = false;
+        const onPong = (e: Event) => {
+          const detail = (e as CustomEvent).detail as
+            | { token?: string }
+            | undefined;
+          if (detail?.token && detail.token === currentToken) {
+            primaryAlive = true;
+          }
+        };
+        document.addEventListener(PONG_EVENT, onPong, { once: true });
+        try {
+          document.dispatchEvent(
+            new CustomEvent(PING_EVENT, { detail: { token: currentToken } })
+          );
+        } catch {
+          /* CustomEvent unavailable — treat as "no live instance" */
+        }
+        document.removeEventListener(PONG_EVENT, onPong);
+        if (primaryAlive) {
+          try {
+            document.dispatchEvent(
+              new CustomEvent(RESCAN_EVENT, { detail: { token: currentToken } })
+            );
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        // The previous instance is no longer alive — take the page
+        // over and scan it ourselves.
+      }
+      if (rootEl) {
+        rootEl.dataset.nxInstance = "1";
+        rootEl.dataset.nxToken = instanceToken;
+      }
 
       const registry = getDefaultRegistry();
       const page = { url: location.href, title: document.title };
@@ -131,35 +191,48 @@ export default defineContentScript({
         // behind as adjacent siblings — without normalize() the
         // scanner would still see fragments and miss matches that
         // span the old mark boundaries.
-        const normalizeRoots: (Node & { normalize?: () => void })[] = [root];
+        //
+        // Only the PARENTS of the elements we actually unwrap are
+        // normalized. Normalizing document.body (and every shadow
+        // root) merged every adjacent pair of text nodes on the
+        // page — including nodes the page's own scripts or another
+        // extension had split — which visibly changed content on
+        // editor-like pages.
+        const normalizeRoots = new Set<Node>();
         // Light DOM
-        unwrapAll(root.querySelectorAll("mark.nx-sentence"));
-        unwrapAll(root.querySelectorAll("span.nx-highlight"));
+        addParents(root.querySelectorAll("mark.nx-sentence"));
+        addParents(root.querySelectorAll("span.nx-highlight"));
         // Shadow roots (open only; closed roots are browser-inaccessible).
         const stack: Element[] = [root];
         while (stack.length) {
           const el = stack.pop();
           if (!el) continue;
           if (el.shadowRoot) {
-            unwrapAll(el.shadowRoot.querySelectorAll("mark.nx-sentence"));
-            unwrapAll(el.shadowRoot.querySelectorAll("span.nx-highlight"));
-            normalizeRoots.push(el.shadowRoot);
+            addParents(el.shadowRoot.querySelectorAll("mark.nx-sentence"));
+            addParents(el.shadowRoot.querySelectorAll("span.nx-highlight"));
             // Continue walking inside the shadow.
             for (const c of Array.from(el.shadowRoot.querySelectorAll("*"))) {
               stack.push(c);
-              if (c.shadowRoot) stack.push(c);
             }
           }
           for (const c of Array.from(el.children)) stack.push(c);
         }
-        for (const r of normalizeRoots) r.normalize?.();
-      }
-      function unwrapAll(els: NodeListOf<Element>): void {
-        for (const el of Array.from(els)) {
-          const parent = el.parentNode;
-          if (!parent) continue;
-          while (el.firstChild) parent.insertBefore(el.firstChild, el);
-          parent.removeChild(el);
+        for (const r of normalizeRoots) {
+          (r as Element).normalize?.();
+        }
+
+        /** Unwrap every element in `els`, remembering the parents we
+         *  touched so they can be normalized afterwards. */
+        function addParents(els: NodeListOf<Element>): void {
+          for (const el of Array.from(els)) {
+            const parent = el.parentNode;
+            if (!parent) continue;
+            while (el.firstChild) parent.insertBefore(el.firstChild, el);
+            parent.removeChild(el);
+            if (typeof (parent as Element).normalize === "function") {
+              normalizeRoots.add(parent);
+            }
+          }
         }
       }
 
@@ -349,6 +422,35 @@ export default defineContentScript({
       // Escape dismisses the chip.
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") hideSelectionChip();
+      });
+
+      // ── Rescan handshake ─────────────────────────────────
+      // A re-injected copy of this script (triggered by the popup's
+      // Rescan button or the empty-state auto-rescan) pings us
+      // instead of scanning on its own. Answer the ping, and act on
+      // a rescan request.
+      document.addEventListener(PING_EVENT, (e: Event) => {
+        const detail = (e as CustomEvent).detail as { token?: string } | undefined;
+        // Only answer a ping that names the token we published on
+        // <html>; a stale token means the page was taken over by
+        // another instance and we are the stale one.
+        if (!detail?.token || detail.token !== instanceToken) return;
+        try {
+          document.dispatchEvent(
+            new CustomEvent(PONG_EVENT, { detail: { token: instanceToken } })
+          );
+        } catch {
+          /* ignore */
+        }
+      });
+      document.addEventListener(RESCAN_EVENT, (e: Event) => {
+        const detail = (e as CustomEvent).detail as { token?: string } | undefined;
+        if (detail?.token && detail.token !== instanceToken) return;
+        if (isPaused) {
+          clearHighlights();
+          return;
+        }
+        runScan();
       });
 
       // First pass: scan whatever's in the DOM at document_idle.

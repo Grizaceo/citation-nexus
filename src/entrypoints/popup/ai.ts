@@ -344,6 +344,24 @@ async function loadPendingSelection(): Promise<void> {
     const stored = await chrome.storage.session.get(PENDING_SELECTION_KEY);
     const value = stored[PENDING_SELECTION_KEY];
     pendingSelection = isValidSelectionPayload(value) ? value : null;
+    if (pendingSelection) {
+      // The payload describes a passage from ONE page. If the user
+      // has since switched tabs, offering to explain a passage that
+      // is not in front of them is confusing at best (and the model
+      // gets a page title and URL that do not match what the user
+      // is looking at). Drop it.
+      const tab = await activeTabInfo();
+      if (
+        pendingSelection.url &&
+        tab.url &&
+        pendingSelection.url !== tab.url
+      ) {
+        pendingSelection = null;
+        void chrome.storage.session
+          .remove(PENDING_SELECTION_KEY)
+          .catch(() => {});
+      }
+    }
   } catch {
     // chrome.storage.session unavailable (older browser) — the
     // feature degrades to "no selection card".

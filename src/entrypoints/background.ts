@@ -73,12 +73,14 @@ export default defineBackground(() => {
       return;
     }
     // async — the handler kicked off a fetch; resolve the response when it lands.
-    // For IMPORT_BRIDGE we use the promise we already returned:
+    // The reply is wrapped EXACTLY once, here. Handlers that talk to the
+    // native host resolve the host's reply verbatim, so the popup sees
+    // the host's real `ok` flag at `response.data.ok` instead of an
+    // inner wrapper that always reports success.
     const promise = reply as unknown as Promise<unknown>;
-    promise
-      ? promise.then((r) => sendResponse({ ok: true, data: r }))
-            .catch((e) => sendResponse({ ok: false, error: String(e) }))
-      : sendResponse({ ok: true });
+    Promise.resolve(promise)
+      .then((r) => sendResponse({ ok: true, data: r }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true; // keep channel open
   });
 });

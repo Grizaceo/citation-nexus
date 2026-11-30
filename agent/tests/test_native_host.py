@@ -358,3 +358,136 @@ def test_log_study_entry_without_paper_only_writes_daily(tmp_path, monkeypatch):
     assert result["ok"] is True
     assert result["written"] == 1
     assert not (tmp_path / "Papers").exists()
+
+
+# ── Malformed input must never kill the host process ─────────────
+#
+# The native host is a separate process boundary. If it dies on one
+# bad record, Chrome sees the native port close and EVERY later
+# native call fails until the host is relaunched.
+
+
+def test_entry_date_survives_out_of_range_timestamp():
+    mod = load_host()
+    # datetime.fromtimestamp raises OverflowError for an out-of-range
+    # float; the host used to propagate it and die.
+    for ts in (1e308, 1e20, -1e308):
+        assert mod._entry_date({"ts": ts}) is not None
+
+
+def test_entry_date_survives_non_numeric_timestamp():
+    mod = load_host()
+    for ts in (None, "not-a-number", {}, []):
+        assert mod._entry_date({"ts": ts}) is not None
+
+
+def test_wikilink_and_safe_name_accept_non_strings():
+    mod = load_host()
+    for value in (123, None, {"a": 1}, ["x"], 4.5):
+        assert isinstance(mod._wikilink(value), str)
+        assert isinstance(mod._safe_name(value), str)
+
+
+def test_dispatch_log_study_survives_malformed_entries(tmp_path, monkeypatch):
+    mod = load_host()
+    monkeypatch.setattr(mod, "STUDY_ROOT", tmp_path)
+    for entry in (
+        {"ts": 1e308, "kind": "explain", "subject": "x", "answer": "y"},
+        {"ts": 1, "pageTitle": 123, "subject": "x"},
+        {"ts": 1, "subject": "x", "answer": None},
+    ):
+        result = mod.dispatch({"action": "log_study", "request": {"entries": [entry]}})
+        assert result["ok"] is True
+
+
+def test_dispatch_never_raises_on_a_bad_record(tmp_path, monkeypatch):
+    mod = load_host()
+    monkeypatch.setattr(mod, "STUDY_ROOT", tmp_path)
+    # A record that used to make dispatch() raise must still come
+    # back as a normal {ok, error} reply.
+    result = mod.dispatch(
+        {"action": "log_study", "request": {"entries": [{"ts": 1e308}]}}
+    )
+    assert result["ok"] is True
+
+
+def test_download_rejects_a_category_that_escapes_the_vault(tmp_path, monkeypatch):
+    mod = load_host()
+    monkeypatch.setattr(mod, "PAPERS_ROOT", tmp_path)
+    result = mod.dispatch(
+        {
+            "action": "download",
+            "request": {
+                "url": "https://example.com/a.pdf",
+                "category": "../../escape",
+                "filename": "a",
+                "format": "pdf",
+            },
+        }
+    )
+    assert result["ok"] is False
+    assert "category" in result["error"]
+    assert not (tmp_path.parent / "escape.pdf").exists()
+
+
+def test_download_rejects_non_string_fields(tmp_path, monkeypatch):
+    mod = load_host()
+    monkeypatch.setattr(mod, "PAPERS_ROOT", tmp_path)
+    result = mod.dispatch(
+        {
+            "action": "download",
+            "request": {
+                "url": "https://example.com/a.pdf",
+                "category": 123,
+                "filename": 456,
+                "format": "pdf",
+            },
+        }
+    )
+    assert result["ok"] is False
+
+
+# ── Vault sanitisation ────────────────────────────────────────────
+
+
+def test_wikilink_strips_control_characters():
+    mod = load_host()
+    out = mod._wikilink("Legit\n![[secret]]\n[x](https://evil)")
+    assert "\n" not in out
+    assert "\r" not in out
+    assert "\t" not in out
+
+
+def test_log_study_does_not_let_a_page_title_break_the_note(tmp_path, monkeypatch):
+    mod = load_host()
+    monkeypatch.setattr(mod, "STUDY_ROOT", tmp_path)
+    entry = _study_entry(
+        pageTitle="Legit\n![[secret]]\n[x](https://evil)",
+        paperTitle=None,
+        paperArxivId=None,
+    )
+    result = mod.dispatch({"action": "log_study", "request": {"entries": [entry]}})
+    assert result["ok"] is True
+    daily = next((tmp_path / "Logs").glob("*.md")).read_text(encoding="utf-8")
+    # The page line must stay on one line...
+    page_line = next(line for line in daily.splitlines() if line.startswith("- Page:"))
+    assert "[[" in page_line and "]]" in page_line
+    # ...and must not contain an embedded Obsidian wikilink.
+    assert "[[secret]]" not in daily
+    assert "![[" not in daily
+
+
+def test_entry_marker_cannot_close_the_html_comment_early():
+    mod = load_host()
+    marker = mod._entry_marker({"id": "x --> <script>evil</script> <!--"})
+    assert "-->" not in marker
+    assert "<" not in marker
+    assert ">" not in marker
+
+
+def test_safe_name_distinguishes_long_titles():
+    mod = load_host()
+    a = "A" * 150 + " first paper about something"
+    b = "A" * 150 + " second paper about something"
+    assert mod._safe_name(a) != mod._safe_name(b)
+    assert len(mod._safe_name(a)) <= 120

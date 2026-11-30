@@ -29,8 +29,10 @@ Protocol (response):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -156,6 +158,9 @@ def _do_download(req: dict[str, Any]) -> dict[str, Any]:
     fmt = req.get("format")
     if not (url and category and filename and fmt):
         return {"ok": False, "error": "missing required field (url/category/filename/format)"}
+    # Coerce before validating: a non-string field must produce an
+    # error, not a TypeError that kills the host process.
+    url, category, filename, fmt = str(url), str(category), str(filename), str(fmt)
     if fmt not in ("pdf", "html"):
         return {"ok": False, "error": f"unsupported format: {fmt}"}
 
@@ -165,7 +170,27 @@ def _do_download(req: dict[str, Any]) -> dict[str, Any]:
     if any(c in filename for c in ("/", "\\", "\x00")) or filename.startswith("."):
         return {"ok": False, "error": f"unsafe filename: {filename!r}"}
 
+    # The category becomes a directory under the vault root. It is
+    # always a fixed literal ("citation") on the extension side, but
+    # the host is a separate process boundary — refuse anything that
+    # could climb out of the vault.
+    if (
+        any(c in category for c in ("/", "\\", "\x00"))
+        or category.startswith(".")
+        or category in ("", "..")
+    ):
+        return {"ok": False, "error": f"unsafe category: {category!r}"}
+
     target_dir = PAPERS_ROOT / category
+    # Belt and braces: even if the checks above are bypassed, the
+    # resolved target must still live under the papers root.
+    try:
+        root_resolved = PAPERS_ROOT.resolve()
+        dir_resolved = target_dir.resolve()
+    except OSError:
+        return {"ok": False, "error": "cannot resolve vault path"}
+    if dir_resolved != root_resolved and root_resolved not in dir_resolved.parents:
+        return {"ok": False, "error": "category escapes the vault"}
     target = target_dir / f"{filename}.{fmt}"
 
     # Don't overwrite an existing file unless it's tiny (e.g.
@@ -215,23 +240,64 @@ def _do_download(req: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _safe_name(text: str, max_len: int = 120) -> str:
+# Control characters (including CR/LF/TAB) and DEL. Page titles,
+# subjects and answers all come from the web page the user was
+# reading, so they are untrusted text as far as the vault is
+# concerned.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _flatten(text: Any) -> str:
+    """Coerce arbitrary JSON to text and neutralise control characters.
+
+    A page title of "Legit\\n![[secret]]\\n[x](https://evil)" used to
+    land verbatim inside the `[[...]]` of the note, breaking its
+    Markdown structure and letting the page inject Obsidian
+    embed/link syntax into the user's vault. Collapsing every control
+    character to a space keeps the note on one line and removes the
+    injection vector.
+    """
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        text = str(text)
+    return _CONTROL_CHARS.sub(" ", text)
+
+
+def _safe_name(text: Any, max_len: int = 120) -> str:
     """Reduce arbitrary text to a safe single-path-component filename.
 
     Keeps letters, digits, spaces, dash, underscore and dot; everything
     else becomes '-'. Refuses leading dots (hidden files) and empty
     results. Path separators can never survive this.
+
+    Names longer than `max_len` get a short digest of the original
+    appended, so two different papers whose titles share a long prefix
+    do not collapse into the same note.
     """
+    raw = _flatten(text)
     out = []
-    for ch in text:
+    for ch in raw:
         out.append(ch if (ch.isalnum() or ch in " -_.") else "-")
-    cleaned = "".join(out).strip(" .")[:max_len].strip()
+    cleaned = "".join(out).strip(" .")
+    if len(cleaned) > max_len:
+        digest = hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()[:8]
+        keep = max(1, max_len - len(digest) - 1)
+        cleaned = cleaned[:keep].strip(" .") + "-" + digest
     return cleaned or "untitled"
 
 
-def _wikilink(text: str) -> str:
+def _wikilink(text: Any) -> str:
     """Sanitize a string for use inside [[ ]]."""
-    return text.replace("[", "(").replace("]", ")").replace("|", "-").replace("#", " ").strip() or "untitled"
+    flat = _flatten(text)
+    return (
+        flat.replace("[", "(")
+        .replace("]", ")")
+        .replace("|", "-")
+        .replace("#", " ")
+        .strip()
+        or "untitled"
+    )
 
 
 def _entry_marker(entry: dict[str, Any]) -> str:
@@ -239,9 +305,12 @@ def _entry_marker(entry: dict[str, Any]) -> str:
     falls back to a content hash so id-less entries still dedupe."""
     eid = entry.get("id")
     if eid is not None:
-        return f"nx:{eid}"
-    import hashlib
-
+        # The id is echoed into an HTML comment in the note. Strip
+        # anything that could close the comment early, so a crafted
+        # id cannot inject Markdown into the vault.
+        safe = "".join(ch for ch in str(eid) if ch.isalnum() or ch in "._:-")[:64]
+        if safe:
+            return f"nx:{safe}"
     raw = json.dumps(entry, sort_keys=True, default=str)
     return f"nx:h{hashlib.sha1(raw.encode('utf-8')).hexdigest()[:12]}"
 
@@ -252,7 +321,11 @@ def _entry_date(entry: dict[str, Any]):
     ts = entry.get("ts")
     try:
         return datetime.fromtimestamp(float(ts))
-    except (TypeError, ValueError, OSError):
+    except (TypeError, ValueError, OSError, ArithmeticError):
+        # ArithmeticError covers OverflowError, which
+        # datetime.fromtimestamp raises for an out-of-range float
+        # (e.g. ts=1e308). One malformed record must not kill the
+        # host process.
         return datetime.now()
 
 
@@ -262,13 +335,13 @@ def _daily_block(entry: dict[str, Any]) -> str:
     so Obsidian/Graphium see the edges."""
     dt = _entry_date(entry)
     kind = entry.get("kind", "explain")
-    subject = entry.get("subject") or entry.get("term") or "(no subject)"
-    page_title = entry.get("pageTitle") or entry.get("pageUrl") or "unknown page"
-    page_url = entry.get("pageUrl") or ""
-    source = entry.get("source") or "unknown"
-    answer = (entry.get("answer") or "").strip()
-    paper_title = entry.get("paperTitle")
-    paper_arxiv = entry.get("paperArxivId")
+    subject = _flatten(entry.get("subject") or entry.get("term") or "(no subject)")
+    page_title = _flatten(entry.get("pageTitle") or entry.get("pageUrl") or "unknown page")
+    page_url = _flatten(entry.get("pageUrl") or "")
+    source = _flatten(entry.get("source") or "unknown")
+    answer = _flatten(entry.get("answer") or "").strip()
+    paper_title = _flatten(entry.get("paperTitle"))
+    paper_arxiv = _flatten(entry.get("paperArxivId"))
 
     heading_subject = (
         f"`{subject}`" if kind == "explain" else f"“{subject}”"
@@ -292,10 +365,10 @@ def _daily_block(entry: dict[str, Any]) -> str:
 def _paper_block(entry: dict[str, Any]) -> str:
     """One mention rendered inside a per-paper note."""
     dt = _entry_date(entry)
-    subject = entry.get("subject") or entry.get("term") or ""
-    page_title = entry.get("pageTitle") or entry.get("pageUrl") or "unknown page"
-    page_url = entry.get("pageUrl") or ""
-    answer = (entry.get("answer") or "").strip()
+    subject = _flatten(entry.get("subject") or entry.get("term") or "")
+    page_title = _flatten(entry.get("pageTitle") or entry.get("pageUrl") or "unknown page")
+    page_url = _flatten(entry.get("pageUrl") or "")
+    answer = _flatten(entry.get("answer") or "").strip()
     excerpt = answer[:280] + ("…" if len(answer) > 280 else "")
 
     subj = f" — “{subject[:120]}”" if subject else ""
@@ -383,8 +456,8 @@ def _do_log_study(req: dict[str, Any]) -> dict[str, Any]:
             path = STUDY_ROOT / "Papers" / f"{name}.md"
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
-                title = meta.get("paperTitle") or name
-                arxiv = meta.get("paperArxivId")
+                title = _flatten(meta.get("paperTitle") or name)
+                arxiv = _flatten(meta.get("paperArxivId"))
                 header = [f"# {title}", ""]
                 if arxiv:
                     header.append(f"- arXiv: [{arxiv}](https://arxiv.org/abs/{arxiv})")
@@ -417,7 +490,14 @@ def main() -> None:
             send_message({"ok": False, "error": f"bad json: {e}"})
             continue
         log(f"received: {msg}")
-        result = dispatch(msg)
+        # One malformed record must never kill the host: if dispatch
+        # raises, Chrome sees the native port close and EVERY later
+        # native call fails until the host is relaunched. Reply with
+        # an error instead.
+        try:
+            result = dispatch(msg)
+        except Exception as e:  # noqa: BLE001 — a bad record is not fatal
+            result = {"ok": False, "error": f"host: {type(e).__name__}: {e}"}
         send_message(result)
 
 

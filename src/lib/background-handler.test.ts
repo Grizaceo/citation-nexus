@@ -174,6 +174,14 @@ describe("handleMessage — REQUEST_SCAN", () => {
     ]);
   });
 
+  it("uses the tabId from the message — the popup is not a tab, so sender.tab is undefined", () => {
+    const deps = makeDeps();
+    handleMessage({ type: MSG.REQUEST_SCAN, tabId: 42 }, {}, deps);
+    expect(deps.executeScript).toHaveBeenCalledWith(42, [
+      "content-scripts/content.js",
+    ]);
+  });
+
   it("no-ops when tab id is unknown", () => {
     const deps = makeDeps();
     handleMessage({ type: MSG.REQUEST_SCAN }, {}, deps);
@@ -221,11 +229,14 @@ describe("handleMessage — NATIVE_HEALTH", () => {
     );
     const resolved = await (reply as Promise<{ ok: boolean; data: unknown }>);
     expect(resolved.ok).toBe(true);
-    // The handler wraps the host response as { ok: true, data: <host resp> }.
-    // The host returned { ok: true, data: { ok: true, version: "0.1.0" } }.
-    // So resolved.data.data.version is the version string.
-    const hostResp = resolved.data as { data: { version: string } };
-    expect(hostResp.data.version).toBe("0.1.0");
+    // The handler resolves the host reply VERBATIM — it must not
+    // re-wrap it in `{ ok: true, data: <host resp> }`, because
+    // background.ts wraps it once more and a second wrap would hide
+    // the host's own `ok: false` behind an inner `ok: true`.
+    // The host returned { ok: true, data: { ok: true, version } },
+    // so the version string is at resolved.data.version.
+    const hostResp = resolved.data as { version: string };
+    expect(hostResp.version).toBe("0.1.0");
   });
 
   it("returns { ok: false, error } when sendNativeMessage throws synchronously", async () => {
@@ -291,6 +302,95 @@ describe("handleMessage — NATIVE_IMPORT", () => {
   });
 });
 
+describe("handleMessage — DOWNLOAD_PAPER", () => {
+  /** Mirrors what background.ts does with the resolved value: wrap it
+   *  exactly once in `{ ok: true, data: <reply> }`. */
+  const asBackgroundResponse = <T>(r: T): { ok: true; data: T } => ({
+    ok: true,
+    data: r,
+  });
+
+  it("surfaces a native-host error so the popup reports Failed, not Saved", async () => {
+    const deps = makeDeps({
+      sendNativeMessage: vi.fn(
+        (
+          _app: string,
+          _msg: unknown,
+          callback: (resp: unknown) => void
+        ) => {
+          callback({ ok: false, error: "download: HTTP 404" });
+        }
+      ) as unknown as BridgeDeps["sendNativeMessage"],
+    });
+    const { sync, reply } = handleMessage(
+      {
+        type: MSG.DOWNLOAD_PAPER,
+        payload: {
+          url: "https://arxiv.org/pdf/2401.01234",
+          category: "arxiv",
+          filename: "2401.01234",
+          format: "pdf",
+        },
+      },
+      {},
+      deps
+    );
+    expect(sync).toBe(false);
+    const hostReply = await (reply as Promise<{
+      ok: boolean;
+      error?: string;
+    }>);
+    const res = asBackgroundResponse(hostReply);
+
+    // This is the predicate popup/render.ts uses to pick the
+    // "Saved ✓" branch. A host-reported failure must make it false.
+    expect(res.ok && res.data.ok).toBe(false);
+    expect(res.data.error).toBe("download: HTTP 404");
+  });
+
+  it("keeps the host's success payload where the popup reads path and size", async () => {
+    const deps = makeDeps({
+      sendNativeMessage: vi.fn(
+        (
+          _app: string,
+          _msg: unknown,
+          callback: (resp: unknown) => void
+        ) => {
+          callback({
+            ok: true,
+            path: "/vault/papers/arxiv/2401.01234.pdf",
+            size: 2048,
+          });
+        }
+      ) as unknown as BridgeDeps["sendNativeMessage"],
+    });
+    const { reply } = handleMessage(
+      {
+        type: MSG.DOWNLOAD_PAPER,
+        payload: {
+          url: "https://arxiv.org/pdf/2401.01234",
+          category: "arxiv",
+          filename: "2401.01234",
+          format: "pdf",
+        },
+      },
+      {},
+      deps
+    );
+    const hostReply = await (reply as Promise<{
+      ok: boolean;
+      path: string;
+      size: number;
+    }>);
+    const res = asBackgroundResponse(hostReply);
+
+    expect(res.ok && res.data.ok).toBe(true);
+    expect(res.data.path).toBe("/vault/papers/arxiv/2401.01234.pdf");
+    expect(res.data.size).toBe(2048);
+    expect(Math.round(res.data.size / 1024)).toBe(2);
+  });
+});
+
 describe("handleMessage — default", () => {
   it("returns 'Unknown message type' for unrecognized messages", () => {
     const deps = makeDeps();
@@ -328,6 +428,8 @@ describe("handleMessage — EXPLAIN_SELECTION", () => {
       text: "The quick brown fox jumps over the lazy dog and keeps running",
       pageTitle: "A paper",
       url: "https://example.com/paper",
+      // Stamped so the popup can expire a stale payload.
+      createdAt: expect.any(Number),
     });
     expect(openPopup).toHaveBeenCalledOnce();
   });

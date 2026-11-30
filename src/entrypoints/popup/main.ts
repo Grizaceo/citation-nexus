@@ -55,14 +55,22 @@ async function loadTab(): Promise<void> {
   ) {
     state.lastAutoRescanAt = Date.now();
     setSub("Scanning…");
-    void chrome.runtime.sendMessage({ type: MSG.REQUEST_SCAN });
+    // The background resolves the target tab from `tabId` — a popup
+    // is not a tab, so `sender.tab` is undefined for this message.
+    void chrome.runtime.sendMessage({
+      type: MSG.REQUEST_SCAN,
+      tabId: state.currentTabId,
+    });
   }
 }
 
 
 
 document.getElementById("nx-rescan")?.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: MSG.REQUEST_SCAN });
+  await chrome.runtime.sendMessage({
+    type: MSG.REQUEST_SCAN,
+    tabId: state.currentTabId,
+  });
   // Force the next paint to refresh even if the count is the same.
   state.lastFindingsCount = -1;
   setTimeout(loadTab, 300);

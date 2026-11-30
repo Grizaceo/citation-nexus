@@ -163,7 +163,7 @@ export function handleMessage(
     case MSG.IMPORT_BRIDGE: {
       // Async; returns a promise resolved later. Caller must return
       // true to keep the channel open.
-      deps
+      const promise = deps
         .fetch("http://127.0.0.1:3002/import", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -172,16 +172,20 @@ export function handleMessage(
         .then((r) => r.json())
         .then((data) => ({ ok: true, data }))
         .catch((e) => ({ ok: false, error: String(e) }));
-      return { sync: false, reply: undefined };
+      return { sync: false, reply: promise };
     }
     case MSG.NATIVE_HEALTH: {
       // Async; the reply is the host's response.
+      //
+      // Resolve the host reply DIRECTLY — do not wrap it in
+      // `{ ok: true, data: resp }` here. background.ts wraps the
+      // resolved value once more, and a second wrap would hide the
+      // host's own `ok: false` behind an inner `ok: true`, so the
+      // popup would report success for a failed native call.
       const promise = new Promise<unknown>((resolve) => {
         try {
-          deps.sendNativeMessage(
-            "com.nexus.host",
-            { action: "health" },
-            (resp) => resolve({ ok: true, data: resp })
+          deps.sendNativeMessage("com.nexus.host", { action: "health" }, (resp) =>
+            resolve(resp)
           );
         } catch (e) {
           resolve({ ok: false, error: String(e) });
@@ -190,13 +194,14 @@ export function handleMessage(
       return { sync: false, reply: promise };
     }
     case MSG.NATIVE_IMPORT: {
-      // Async; the reply is the host's response.
+      // Async; the reply is the host's response. See NATIVE_HEALTH
+      // for why the host reply is not re-wrapped here.
       const promise = new Promise<unknown>((resolve) => {
         try {
           deps.sendNativeMessage(
             "com.nexus.host",
             { action: "import", request: msg.payload },
-            (resp) => resolve({ ok: true, data: resp })
+            (resp) => resolve(resp)
           );
         } catch (e) {
           resolve({ ok: false, error: String(e) });
@@ -210,12 +215,16 @@ export function handleMessage(
       // ~/.local/share/nexus/vault/papers/<category>/<filename>.<ext>.
       // The popup passes the DownloadInfo (url, category, filename,
       // format) computed by the pure downloader module.
+      //
+      // The host reply is resolved unwrapped so the popup sees the
+      // host's real `ok` flag and can report a failed download
+      // instead of a bogus "Saved ✓".
       const promise = new Promise<unknown>((resolve) => {
         try {
           deps.sendNativeMessage(
             "com.nexus.host",
             { action: "download", request: msg.payload },
-            (resp) => resolve({ ok: true, data: resp })
+            (resp) => resolve(resp)
           );
         } catch (e) {
           resolve({ ok: false, error: String(e) });
@@ -302,6 +311,11 @@ export function handleMessage(
         text: text.slice(0, SELECTION_MAX_CHARS),
         pageTitle: pluckString(msg.payload, "pageTitle", "") || undefined,
         url: pluckString(msg.payload, "url", "") || undefined,
+        // Stamp the capture time so the popup can expire a stale
+        // payload: chrome.storage.session lives for the whole browser
+        // session, so without this a selection made hours ago would
+        // reappear in the popup unannounced.
+        createdAt: Date.now(),
       };
       void (async () => {
         try {
@@ -314,9 +328,19 @@ export function handleMessage(
       return { sync: true, reply: { ok: true } };
     }
     case MSG.REQUEST_SCAN: {
-      const tabId = sender.tab?.id ?? -1;
+      // The popup is not a tab, so `sender.tab` is undefined for the
+      // requests it sends — the tab id has to come from the message
+      // payload. `sender.tab?.id` stays as the fallback for requests
+      // that originate from a content script.
+      const tabId = msg.tabId ?? sender.tab?.id ?? -1;
       if (tabId !== -1) {
-        void deps.executeScript(tabId, ["content-scripts/content.js"]);
+        // Re-injecting the content script re-runs its IIFE, which
+        // detects the already-running instance and asks it to
+        // rescan (see content.ts). Swallow the rejection: the tab
+        // may be a chrome:// page we cannot script.
+        void deps
+          .executeScript(tabId, ["content-scripts/content.js"])
+          .catch(() => undefined);
       }
       return { sync: true, reply: { ok: true } };
     }

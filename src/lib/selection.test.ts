@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   SELECTION_MAX_CHARS,
   SELECTION_MIN_CHARS,
+  SELECTION_TTL_MS,
   isValidSelectionPayload,
   normalizeSelection,
 } from "./selection";
@@ -58,5 +59,47 @@ describe("isValidSelectionPayload", () => {
     expect(isValidSelectionPayload({})).toBe(false);
     expect(isValidSelectionPayload({ text: "short" })).toBe(false);
     expect(isValidSelectionPayload({ text: 42 })).toBe(false);
+  });
+
+  it("accepts a payload captured just now", () => {
+    expect(
+      isValidSelectionPayload({
+        text: "x".repeat(SELECTION_MIN_CHARS),
+        createdAt: Date.now(),
+      })
+    ).toBe(true);
+  });
+
+  it("rejects a payload older than the TTL", () => {
+    // chrome.storage.session survives service-worker suspension for
+    // the whole browser session, so a selection made hours ago would
+    // otherwise reappear in the popup unannounced.
+    expect(
+      isValidSelectionPayload({
+        text: "x".repeat(SELECTION_MIN_CHARS),
+        createdAt: Date.now() - SELECTION_TTL_MS - 1_000,
+      })
+    ).toBe(false);
+  });
+
+  it("rejects a payload with a non-finite timestamp", () => {
+    expect(
+      isValidSelectionPayload({
+        text: "x".repeat(SELECTION_MIN_CHARS),
+        createdAt: Number.POSITIVE_INFINITY,
+      })
+    ).toBe(false);
+    expect(
+      isValidSelectionPayload({
+        text: "x".repeat(SELECTION_MIN_CHARS),
+        createdAt: Number.NaN,
+      })
+    ).toBe(false);
+  });
+
+  it("accepts a payload with no timestamp (older build)", () => {
+    expect(
+      isValidSelectionPayload({ text: "x".repeat(SELECTION_MIN_CHARS) })
+    ).toBe(true);
   });
 });

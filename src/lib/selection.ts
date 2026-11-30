@@ -31,6 +31,17 @@ export const SELECTION_MAX_CHARS = 6_000;
  *  browser closes, never synced, never written to disk. */
 export const PENDING_SELECTION_KEY = "nx.pendingSelection.v1";
 
+/**
+ * How long a pending selection stays offerable.
+ *
+ * chrome.storage.session survives service-worker suspension for the
+ * whole browser session, so without a deadline a selection made hours
+ * ago (or in a tab that has since been closed) would reappear in the
+ * popup the next time it is opened — with no indication that it is
+ * stale.
+ */
+export const SELECTION_TTL_MS = 10 * 60 * 1000;
+
 /** What travels from the content script to the popup. */
 export interface SelectionPayload {
   /** Normalized selection text (whitespace collapsed, length-capped). */
@@ -39,6 +50,9 @@ export interface SelectionPayload {
   pageTitle?: string;
   /** Page URL at selection time — for the user's context only. */
   url?: string;
+  /** Epoch ms when the selection was captured. Used to expire the
+   *  payload; absent on payloads written by older builds. */
+  createdAt?: number;
 }
 
 /**
@@ -63,5 +77,15 @@ export function isValidSelectionPayload(
 ): value is SelectionPayload {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
-  return typeof v.text === "string" && v.text.length >= SELECTION_MIN_CHARS;
+  if (typeof v.text !== "string" || v.text.length < SELECTION_MIN_CHARS) {
+    return false;
+  }
+  // Expire stale payloads. A payload without a timestamp was written
+  // by an older build and is accepted — the URL check in the popup is
+  // what keeps those from being applied to the wrong page.
+  if (typeof v.createdAt === "number") {
+    if (!Number.isFinite(v.createdAt)) return false;
+    if (Date.now() - v.createdAt > SELECTION_TTL_MS) return false;
+  }
+  return true;
 }

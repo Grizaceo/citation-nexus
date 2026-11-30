@@ -47,6 +47,24 @@ const WASM_FILE_URL_PATTERN =
   /new URL\(("ort-wasm-[^"]*\.wasm"),\s*import\.meta\.url\)/g;
 
 export function transformersWasmPlugin(): Plugin {
+  // Rollup renames an emitted asset to the name of the chunk that
+  // emitted it (`background.wasm`), which does NOT match the
+  // `chrome.runtime.getURL("assets/<name>")` literal we write into
+  // the library source. The runtime then fetches a URL that 404s and
+  // the ONNX WASM never instantiates. Emitting with an explicit
+  // `fileName` pins the on-disk name to exactly what the runtime
+  // asks for.
+  //
+  // `emitted` dedupes across files in the same build: two source
+  // files can reference the same WASM, and Rollup rejects two
+  // different sources claiming the same `fileName`.
+  const emitted = new Set<string>();
+  // The asset paths this plugin wrote into the bundle source as
+  // `chrome.runtime.getURL("assets/...")`. Checked in
+  // `generateBundle` so a missing file fails the BUILD instead of
+  // failing at runtime in the user's service worker.
+  const referenced = new Set<string>();
+
   return {
     name: "citation-nexus:transformers-wasm-extract",
     enforce: "pre",
@@ -82,8 +100,17 @@ export function transformersWasmPlugin(): Plugin {
       // 22 MB base64 data URL.
       if (id.endsWith(".wasm")) {
         const bytes = readFileSync(id);
-        const filename = `ort-wasm-${id.split("/").pop()}`;
-        this.emitFile({ type: "asset", name: filename, source: bytes });
+        // The file is already named `ort-wasm-*.wasm`; prefixing
+        // again would produce `ort-wasm-ort-wasm-*.wasm`.
+        const filename = id.split("/").pop()!;
+        if (!emitted.has(filename)) {
+          this.emitFile({
+            type: "asset",
+            fileName: `assets/${filename}`,
+            source: bytes,
+          });
+          emitted.add(filename);
+        }
         return `export default "";`;
       }
 
@@ -119,11 +146,21 @@ export function transformersWasmPlugin(): Plugin {
         if (!emittedBytes.has(outName)) {
           try {
             const bytes = readFileSync(wasmPath);
-            this.emitFile({ type: "asset", name: outName, source: bytes });
+            // `fileName` (not `name`) — Rollup uses `fileName`
+            // verbatim, while `name` is rewritten to the emitting
+            // chunk's name (background.wasm) and would 404 at
+            // runtime.
+            this.emitFile({
+              type: "asset",
+              fileName: `assets/${outName}`,
+              source: bytes,
+            });
+            emitted.add(outName);
+            referenced.add(`assets/${outName}`);
             emittedBytes.set(outName, bytes.length);
             // eslint-disable-next-line no-console
             console.log(
-              `[transformers-wasm] emitted ${outName} ` +
+              `[transformers-wasm] emitted assets/${outName} ` +
                 `(${Math.round(bytes.length / 1024)} KB)`
             );
           } catch (e) {
@@ -152,11 +189,17 @@ export function transformersWasmPlugin(): Plugin {
           const bytes = Buffer.from(base64, "base64");
           const outName = `ort-wasm-inline-${i}.wasm`;
           if (!emittedBytes.has(outName)) {
-            this.emitFile({ type: "asset", name: outName, source: bytes });
+            this.emitFile({
+              type: "asset",
+              fileName: `assets/${outName}`,
+              source: bytes,
+            });
+            emitted.add(outName);
+            referenced.add(`assets/${outName}`);
             emittedBytes.set(outName, bytes.length);
             // eslint-disable-next-line no-console
             console.log(
-              `[transformers-wasm] emitted ${outName} ` +
+              `[transformers-wasm] emitted assets/${outName} ` +
                 `(${Math.round(bytes.length / 1024)} KB) from inline base64`
             );
           }
@@ -171,6 +214,27 @@ export function transformersWasmPlugin(): Plugin {
 
       if (!replacedAny) return null;
       return transformed;
+    },
+
+    // Fail the build if an asset this plugin referenced in the
+    // bundle source did not make it to disk under that exact
+    // name. Without this, a renamed asset is invisible until the
+    // user picks an embedding model and the ONNX runtime fetches
+    // a URL that 404s inside the service worker.
+    generateBundle(_options, bundle) {
+      const onDisk = new Set<string>();
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type === "asset") onDisk.add(chunk.fileName);
+      }
+      const missing = [...referenced].filter((name) => !onDisk.has(name));
+      if (missing.length > 0) {
+        this.error(
+          `transformers-wasm: asset(s) referenced by ` +
+            `chrome.runtime.getURL() were not emitted under that exact ` +
+            `name: ${missing.join(", ")}. The service worker would 404 ` +
+            `on them at runtime.`
+        );
+      }
     },
   };
 }

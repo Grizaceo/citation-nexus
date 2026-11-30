@@ -339,6 +339,10 @@ let dragging: SimNode | null = null;
 let panning = false;
 let dragMoved = false;
 let alpha = 1;
+// Set when node data or visual state changed but positions did not —
+// upload() is skipped while the sim is idle, so state changes must
+// request a re-upload explicitly.
+let needsUpload = true;
 let starVbo: WebGLBuffer | null = null;
 let starCount = 0;
 let frameTime = 0;
@@ -366,9 +370,22 @@ function resize(): void {
   labelCanvas.style.height = `${H}px`;
   lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   gl.viewport(0, 0, canvas.width, canvas.height);
+  needsUpload = true;
 }
 window.addEventListener("resize", resize);
 resize();
+
+// Context loss: the drawing buffer is gone until the browser restores
+// it; on restore we reload so every GL object is recreated cleanly.
+let contextLost = false;
+canvas.addEventListener("webglcontextlost", (e) => {
+  e.preventDefault();
+  contextLost = true;
+});
+canvas.addEventListener("webglcontextrestored", () => {
+  contextLost = false;
+  location.reload();
+});
 
 function radius(n: SimNode): number {
   return 5 + Math.sqrt(Math.max(1, n.weight)) * 2.2;
@@ -663,7 +680,9 @@ function draw(): void {
 }
 
 function labelText(n: SimNode): string {
-  return n.label.length > 30 ? `${n.label.slice(0, 29)}…` : n.label;
+  // Array.from iterates code points so surrogate pairs are never split.
+  const chars = Array.from(n.label);
+  return chars.length > 30 ? `${chars.slice(0, 29).join("")}…` : n.label;
 }
 
 function drawLabels(m: Mat4): void {
@@ -691,11 +710,16 @@ function drawLabels(m: Mat4): void {
 }
 
 function frame(): void {
+  if (contextLost) return; // restored handler reloads the page
   const now = performance.now() / 1000;
   frameTime = now;
   // A few sim ticks per frame while hot — settles fast, stays cheap.
   for (let i = 0; i < 3; i++) tick();
-  upload();
+  // Skip the GPU re-upload while the sim is idle and nothing changed.
+  if (alpha >= 0.01 || dragging || panning || needsUpload) {
+    upload();
+    needsUpload = false;
+  }
   draw();
   requestAnimationFrame(frame);
 }
@@ -777,7 +801,10 @@ canvas.addEventListener("mousemove", (e) => {
   }
   const prev = hover;
   hover = pick(p.x, p.y);
-  if (hover !== prev) refreshStates();
+  if (hover !== prev) {
+    refreshStates();
+    needsUpload = true;
+  }
   canvas.style.cursor = hover ? "pointer" : "grab";
 });
 
@@ -811,6 +838,7 @@ canvas.addEventListener(
 function select(n: SimNode | null): void {
   selected = n;
   refreshStates();
+  needsUpload = true;
   if (!n) {
     detailEl.hidden = true;
     return;
@@ -834,6 +862,7 @@ function select(n: SimNode | null): void {
 document.getElementById("nx-graph-detail-close")!.addEventListener("click", () => {
   selected = null;
   refreshStates();
+  needsUpload = true;
   detailEl.hidden = true;
 });
 
@@ -867,8 +896,11 @@ async function main(): Promise<void> {
   edges = graph.edges;
   buildAdjacency();
   seed();
-  // Pre-run so the first paint is already settled.
-  for (let i = 0; i < 260 && alpha > 0.02; i++) tick();
+  // Pre-run so the first paint is already settled. Each tick is O(n²)
+  // on node pairs, so scale the count down for large graphs to keep
+  // the initial freeze bounded.
+  const preRun = nodes.length < 300 ? 260 : nodes.length < 600 ? 140 : 60;
+  for (let i = 0; i < preRun && alpha > 0.02; i++) tick();
   upload();
   requestAnimationFrame(frame);
 }
