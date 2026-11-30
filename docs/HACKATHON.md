@@ -45,7 +45,7 @@ Why this fits the challenge's judging criteria:
 - *Technological implementation* — one Firebase AI Logic SDK call
   site, two inference modes, an explicit mode badge, and an
   offline-only guarantee.
-- *Design* — a mature, tested extension (373 unit + integration
+- *Design* — a mature, tested extension (393 unit + integration
   tests, CI, goldset) rather than a one-off demo.
 - *Potential impact* — researchers reading papers; the citation
   graph and the prose around it are exactly what an on-device

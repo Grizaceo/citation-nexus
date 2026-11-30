@@ -32,6 +32,85 @@ describe("citationsSet — arXiv", () => {
   });
 });
 
+describe("citationsSet — bare arXiv ID", () => {
+  it("detects a bare new-style arXiv id", () => {
+    const got = findingsIn("Building on 1706.03762, we propose a variant.");
+    expect(got).toContain("1706.03762");
+  });
+
+  it("detects a bare versioned arXiv id", () => {
+    const got = findingsIn("The result in 2401.01234v3 still holds.");
+    expect(got).toContain("2401.01234v3");
+  });
+
+  it("does not double-report inside arXiv: prefix", () => {
+    const got = findingsIn("We cite arXiv:1706.03762 here.");
+    expect(got.filter((s) => s.includes("1706.03762"))).toHaveLength(1);
+  });
+
+  it("does not double-report inside arxiv.org URLs", () => {
+    const got = findingsIn("See https://arxiv.org/abs/1706.03762 for details.");
+    expect(got.filter((s) => s.includes("1706.03762"))).toHaveLength(1);
+  });
+
+  it("ignores version-string contexts", () => {
+    const got = findingsIn("Built with version 2024.1130 of the toolchain.");
+    expect(got).not.toContain("2024.1130");
+  });
+});
+
+describe("citationsSet — old-style arXiv", () => {
+  it("detects hep-th style id", () => {
+    const got = findingsIn("The classic result hep-th/9901001 is still cited.");
+    expect(got).toContain("hep-th/9901001");
+  });
+
+  it("detects dotted archive prefix", () => {
+    const got = findingsIn("See math.GT/0309136 for the proof.");
+    expect(got).toContain("math.GT/0309136");
+  });
+});
+
+describe("citationsSet — ACL Anthology", () => {
+  it("detects acl-main id", () => {
+    const got = findingsIn("As shown in 2020.acl-main.1, attention helps.");
+    expect(got).toContain("2020.acl-main.1");
+  });
+
+  it("detects findings-venue id", () => {
+    const got = findingsIn("Reported in 2023.findings-emnlp.123 recently.");
+    expect(got).toContain("2023.findings-emnlp.123");
+  });
+});
+
+describe("citationsSet — author-year", () => {
+  it("detects 'et al.' parenthesized", () => {
+    const got = findingsIn("Transformers were introduced (Vaswani et al., 2017).");
+    expect(got.some((s) => s.includes("2017"))).toBe(true);
+  });
+
+  it("detects 'et al.' bare year", () => {
+    const got = findingsIn("Vaswani et al. 2017 showed attention suffices.");
+    expect(got.some((s) => s.includes("2017"))).toBe(true);
+  });
+
+  it("detects 'and' two-author form", () => {
+    const got = findingsIn("Smith and Jones (2019) extended the method.");
+    expect(got.some((s) => s.includes("2019"))).toBe(true);
+  });
+
+  it("does not fire on months", () => {
+    const got = findingsIn("The results appeared in March 2020 and April 2021.");
+    expect(got).not.toContain("March 2020");
+    expect(got).not.toContain("April 2021");
+  });
+
+  it("does not fire on bare 'In 2020'", () => {
+    const got = findingsIn("In 2020 the field shifted toward transformers.");
+    expect(got).not.toContain("In 2020");
+  });
+});
+
 describe("citationsSet — DOI", () => {
   it("detects bare DOI", () => {
     const got = findingsIn("DOI: 10.1038/nature12373 was a breakthrough.");

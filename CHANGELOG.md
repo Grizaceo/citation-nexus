@@ -27,6 +27,30 @@ to align with the gstack-ship release workflow.
   "Send to vault" action that writes markdown study notes into the
   user's Obsidian vault via the native messaging host (daily log
   note + per-paper notes with wikilinks), and a Clear action.
+- **Study graph viewer** — `graph.html`, a full-tab force-directed
+  graph of the study log: papers, explained terms and pages as
+  nodes, edges weighted by how often they co-occur. Opens from the
+  History section's Graph button; drag nodes, click for details.
+  Fully local — reads the same IndexedDB, no network.
+- **Broader citation recall** — four new citation patterns:
+  bare arXiv IDs (`1706.03762`, the biggest real-world gap),
+  legacy arXiv IDs (`hep-th/9901001`, `math.GT/0309136`),
+  ACL Anthology IDs (`2020.acl-main.1`) and author–year citations
+  (`Vaswani et al. 2017`, `(Smith et al., 2020)`) with exclusions
+  for months, acronyms and structural words. Bare IDs lose overlap
+  resolution to `arXiv:`/URL forms, so nothing double-reports.
+
+### Fixed
+
+- **Rescan degradation** — the +2s rescan and observer-triggered
+  rescans ran on a DOM already wrapped in `nx-sentence` /
+  `nx-highlight` marks, which the scanner intentionally skips;
+  findings silently dropped (13 → 6 on the test page) and the
+  popup kept the degraded set. Every scan now clears own
+  highlights and normalizes the fragmented text nodes first, so
+  rescans are deterministic. Also added a single-instance guard
+  (`<html data-nx-instance>`) so two installed copies of the
+  extension can't double-inject and race each other's scans.
 
 ## [0.3.0.0] - 2026-11-28
 

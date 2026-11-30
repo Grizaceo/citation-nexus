@@ -91,8 +91,10 @@ Every successful answer is appended to a local **study log**
 section lists recent entries, exports them as JSON, and can send
 them to your Obsidian vault as markdown notes (a daily log note
 plus per-paper notes with `[[wikilinks]]`, via the native
-messaging host — only on explicit click). That is what turns the
-extension into a study companion: explain → log → graph.
+messaging host — only on explicit click). A **Graph** button opens
+`graph.html`: the log rendered as a force-directed graph of
+papers, terms and pages — the study companion's knowledge view,
+fully local.
 
 Setup (needs a Firebase project — see
 [`docs/HACKATHON.md`](docs/HACKATHON.md) for the full walkthrough):
@@ -117,6 +119,8 @@ Code map:
 - `src/entrypoints/popup/ai.ts` — the popup's AI panel.
 - `src/lib/study-log.ts` + `src/entrypoints/popup/history.ts` —
   the IndexedDB study log and its History UI.
+- `src/lib/study-graph.ts` + `src/entrypoints/graph/` — the study
+  graph builder and its full-tab force-directed viewer.
 - `agent/native_host.py` — `log_study` action writes the vault
   notes (`Logs/YYYY-MM-DD.md` + `Papers/<arxivId> - <title>.md`).
 
@@ -158,7 +162,7 @@ nexus-bridge --port 3002
 ### Tests
 
 ```bash
-npm test              # vitest: 373 unit + integration tests
+npm test              # vitest: 393 unit + integration tests
 cd bridge && pytest   # bridge API + protocol tests (16)
 cd ../agent && python3 -m pytest tests/   # native host tests (13)
 ```

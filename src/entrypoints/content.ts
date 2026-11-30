@@ -35,6 +35,20 @@ export default defineContentScript({
     // means no findings reach the popup; the page still gets its
     // highlights.
     try {
+      // Single-instance guard. If two copies of the extension are
+      // installed (e.g. a stable build plus an unpacked dev build,
+      // or a reload race), each would inject its own content
+      // script — and the second scan runs on a DOM already
+      // fragmented by the first one's <mark> highlights, silently
+      // dropping findings and overwriting the good scan in the
+      // popup. Isolated worlds share the DOM, so a dataset flag on
+      // <html> is an atomic check-and-set on the main thread.
+      // The marker dies with the page, so navigations and
+      // extension reloads are unaffected.
+      const rootEl = document.documentElement;
+      if (rootEl?.dataset.nxInstance) return;
+      if (rootEl) rootEl.dataset.nxInstance = "1";
+
       const registry = getDefaultRegistry();
       const page = { url: location.href, title: document.title };
 
@@ -113,6 +127,11 @@ export default defineContentScript({
       function clearHighlights(): void {
         const root = document.body;
         if (!root) return;
+        // Unwrapping leaves the text nodes the highlighter split
+        // behind as adjacent siblings — without normalize() the
+        // scanner would still see fragments and miss matches that
+        // span the old mark boundaries.
+        const normalizeRoots: (Node & { normalize?: () => void })[] = [root];
         // Light DOM
         unwrapAll(root.querySelectorAll("mark.nx-sentence"));
         unwrapAll(root.querySelectorAll("span.nx-highlight"));
@@ -124,6 +143,7 @@ export default defineContentScript({
           if (el.shadowRoot) {
             unwrapAll(el.shadowRoot.querySelectorAll("mark.nx-sentence"));
             unwrapAll(el.shadowRoot.querySelectorAll("span.nx-highlight"));
+            normalizeRoots.push(el.shadowRoot);
             // Continue walking inside the shadow.
             for (const c of Array.from(el.shadowRoot.querySelectorAll("*"))) {
               stack.push(c);
@@ -132,6 +152,7 @@ export default defineContentScript({
           }
           for (const c of Array.from(el.children)) stack.push(c);
         }
+        for (const r of normalizeRoots) r.normalize?.();
       }
       function unwrapAll(els: NodeListOf<Element>): void {
         for (const el of Array.from(els)) {
@@ -159,6 +180,14 @@ export default defineContentScript({
         // a fresh content script from the new build will replace us
         // on the next page load.
         if (!chrome.runtime?.id) return;
+        // Restore pristine text before scanning: the scanner skips
+        // text inside our own nx-sentence/nx-highlight wrappers, so
+        // scanning a previously-highlighted DOM silently drops the
+        // findings that produced those wrappers (observed: 13 → 6
+        // on the +2s rescan). Clearing first makes every scan
+        // deterministic; renderHighlights re-wraps synchronously
+        // in the same task, so there is no visible flicker.
+        clearHighlights();
         isRendering = true;
         try {
           const n = runScanCycle(

@@ -30,6 +30,7 @@ const LIST_EL = document.getElementById("nx-history-list");
 const EXPORT_BTN = document.getElementById("nx-history-export") as HTMLButtonElement | null;
 const VAULT_BTN = document.getElementById("nx-history-vault") as HTMLButtonElement | null;
 const CLEAR_BTN = document.getElementById("nx-history-clear") as HTMLButtonElement | null;
+const GRAPH_BTN = document.getElementById("nx-history-graph") as HTMLButtonElement | null;
 const STATUS_EL = document.getElementById("nx-history-status");
 
 const NATIVE_HOST = "com.nexus.host";
@@ -168,5 +169,10 @@ export function initHistorySection(): void {
   EXPORT_BTN?.addEventListener("click", () => void exportJson());
   VAULT_BTN?.addEventListener("click", () => void sendToVault());
   CLEAR_BTN?.addEventListener("click", () => void clearAll());
+  GRAPH_BTN?.addEventListener("click", () => {
+    // The graph page is a regular extension page — it shares this
+    // origin, so it reads the same IndexedDB study log directly.
+    window.open(chrome.runtime.getURL("graph.html"), "_blank");
+  });
   void refreshHistorySection();
 }

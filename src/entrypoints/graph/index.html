@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Citation Nexus · Study graph</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <canvas id="nx-graph"></canvas>
+
+    <header id="nx-graph-header">
+      <div>
+        <strong>Study graph</strong>
+        <span id="nx-graph-stats"></span>
+      </div>
+      <div id="nx-graph-legend">
+        <span data-type="paper"></span>paper
+        <span data-type="term"></span>term
+        <span data-type="page"></span>page
+      </div>
+    </header>
+
+    <aside id="nx-graph-detail" hidden>
+      <button id="nx-graph-detail-close" type="button">×</button>
+      <h2 id="nx-graph-detail-title"></h2>
+      <p id="nx-graph-detail-type"></p>
+      <p id="nx-graph-detail-meta"></p>
+      <p id="nx-graph-detail-links"></p>
+    </aside>
+
+    <div id="nx-graph-empty" hidden>
+      <p>No study entries yet.</p>
+      <p class="nx-graph-hint">
+        Explain a citation or select some text on any page — the answers
+        land here as a graph.
+      </p>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
