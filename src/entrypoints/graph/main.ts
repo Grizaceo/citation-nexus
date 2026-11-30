@@ -2,17 +2,22 @@
 //
 // Reads the IndexedDB study log (same origin as the popup, so the
 // database is shared), builds the term/page/paper graph, and lays
-// it out with a 3D force simulation rendered through raw WebGL2:
+// it out with a 3D force simulation rendered through raw WebGL2.
 //
-//   - nodes  → gl.POINTS with a soft-disc fragment shader
-//              (analytic impostor, no textures)
-//   - edges  → gl.LINES, alpha scaled by weight
+// The visual language follows Graphium's GPU renderer
+// (src/gpu/GraphiumGpuRenderer.js) but dependency-free:
+//
+//   - nodes  → gl.POINTS with an analytic sphere-impostor shader:
+//              wrapped diffuse lighting, star glint, rim band whose
+//              color encodes state (hover/selected/neighbor/dimmed)
+//   - hubs   → second "aura" pass: exponential halo + cross flare
+//   - edges  → gl.LINES, per-edge color, depth-faded alpha
+//   - stars  → a static starfield of ~600 breathing points
 //   - labels → a 2D canvas overlay, projected each frame
 //
-// No libraries, no network, no extra permissions — the whole
-// renderer is ~300 lines of shader + matrix code, which keeps the
-// extension bundle flat. Interaction: drag empty space to orbit,
-// wheel to zoom, drag a node to move it, click for details.
+// No libraries, no network, no extra permissions. Interaction:
+// drag empty space to orbit, wheel to zoom, drag a node to move
+// it, click for details; selecting a node dims the rest.
 
 import { buildStudyGraph, type GraphNode, type GraphEdge } from "@/lib/study-graph";
 import { listStudyEntries } from "@/lib/study-log";
@@ -28,13 +33,15 @@ const detailType = document.getElementById("nx-graph-detail-type")!;
 const detailMeta = document.getElementById("nx-graph-detail-meta")!;
 const detailLinks = document.getElementById("nx-graph-detail-links")!;
 
+// Node tints — Graphium-ish hues per kind.
 const COLORS: Record<GraphNode["type"], [number, number, number]> = {
   paper: [0.48, 0.64, 1.0], // #7aa2ff
   term: [0.94, 0.72, 0.4], // #f0b866
   note: [0.55, 0.88, 0.6], // #8be09a
   page: [0.78, 0.57, 0.94], // #c792ea
 };
-const EDGE_COLOR: [number, number, number] = [0.55, 0.55, 0.72];
+const EDGE_SLATE: [number, number, number] = [0.36, 0.43, 0.52];
+const FOV = 52; // Graphium uses 52°
 
 const glCtx = canvas.getContext("webgl2", { antialias: true, alpha: false });
 if (!glCtx) {
@@ -46,59 +53,164 @@ if (!glCtx) {
 const gl: WebGL2RenderingContext = glCtx;
 
 // ── Shaders ───────────────────────────────────────────────────
+// Sphere impostor adapted from Graphium's NODE_VERT/NODE_FRAG:
+// point sprites give us a round quad; gl_PointCoord is the uv.
+// uPass 0 = sphere, uPass 1 = hub aura (halo + cross flare).
 const POINT_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
-layout(location=1) in float aSize;
+layout(location=1) in float aSize;   // sprite width in world units
 layout(location=2) in vec3 aColor;
 layout(location=3) in float aAlpha;
+layout(location=4) in float aState;
+layout(location=5) in float aHub;
 uniform mat4 uMVP;
-uniform float uScale;   // pixels per world unit at depth 1
-out vec3 vColor;
+uniform float uScale;    // device px per world unit at depth 1
+uniform float uPass;
+out vec4 vColor;
 out float vAlpha;
+out float vState;
+out float vHub;
+out float vDepth;
 void main() {
   vec4 clip = uMVP * vec4(aPos, 1.0);
   gl_Position = clip;
-  float dist = max(0.1, -clip.w);
-  // Clamp: nodes near the camera plane would otherwise explode into
-  // screen-covering sprites (gl_PointSize has an impl-dependent max).
-  gl_PointSize = clamp(aSize * uScale / dist, 2.0, 180.0);
-  vColor = aColor;
+  float dist = max(1.0, -clip.w);
+  vDepth = dist;
+  // Aura pass draws a ~3.2x larger sprite so the halo can spill.
+  float extent = (uPass > 0.5) ? 3.2 : 1.0;
+  gl_PointSize = clamp(aSize * extent * uScale / dist, 3.0, 40.0);
+  vColor = vec4(aColor, aAlpha);
   vAlpha = aAlpha;
+  vState = aState;
+  vHub = aHub;
 }`;
 
 const POINT_FS = `#version 300 es
 precision highp float;
-in vec3 vColor;
+in vec4 vColor;
 in float vAlpha;
+in float vState;
+in float vHub;
+in float vDepth;
+uniform float uPass;
 out vec4 frag;
+
+// state: 0 normal · 1 neighbor · 2 selected · 3 dimmed · 4 hovered
+vec3 rimFor(float s, vec3 col) {
+  if (s > 3.5) return vec3(0.90, 0.75, 0.38);            // hover: amber
+  if (s > 1.5) return vec3(0.37, 0.82, 0.64);            // selected: green
+  if (s > 0.5) return mix(col * 1.25, vec3(0.82, 0.88, 0.95), 0.45);
+  return col * 0.34;
+}
+float rimInner(float s) {
+  return (s > 0.5 && s < 3.5) ? 0.66 : 0.76;
+}
+
 void main() {
-  vec2 d = gl_PointCoord - vec2(0.5);
-  float r = length(d) * 2.0;
+  // gl_PointCoord only exists in the fragment stage.
+  vec2 vUv = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(vUv, vUv);
+  float r = sqrt(r2);
+  float distFade = clamp(1.0 - vDepth / 3000.0, 0.45, 1.0);
+
+  if (uPass > 0.5) {
+    // Aura: exponential halo + cross flare, hubs only.
+    if (r > 1.0 || vHub < 0.01) discard;
+    float aura = exp(-max(r - 0.72, 0.0) * 3.8) * 0.16 * vHub;
+    float crossX = exp(-abs(vUv.x) * 22.0) * exp(-abs(vUv.y) * 2.4);
+    float crossY = exp(-abs(vUv.y) * 22.0) * exp(-abs(vUv.x) * 2.4);
+    float cross = (crossX + crossY) * 0.18 * vHub;
+    float a = clamp(aura + cross, 0.0, 0.24);
+    if (a < 0.01) discard;
+    frag = vec4(mix(vColor.rgb, vec3(0.92, 0.94, 0.98), 0.3), a);
+    return;
+  }
+
   if (r > 1.0) discard;
-  // Soft edge + slight inner glow: cheap analytic impostor.
-  float a = smoothstep(1.0, 0.55, r) * vAlpha;
-  frag = vec4(vColor, a);
+
+  // Dimmed nodes collapse to a faint ring (Graphium focus mode).
+  if (vState > 2.5 && vState < 3.5) {
+    float edgeSoft = 1.0 - smoothstep(0.82, 1.0, r);
+    vec3 muted = mix(vec3(0.18, 0.22, 0.28), vColor.rgb, 0.35);
+    frag = vec4(muted * 0.55, 0.30 * edgeSoft);
+    return;
+  }
+
+  // Sphere: uv → sphere normal. Sphere edge sits at r≈0.90 of the
+  // sprite so the quad has a little padding, like Graphium's 1.06.
+  const float EDGE = 0.90;
+  float sr = r / EDGE;
+  if (sr > 1.0) discard;
+  float z = sqrt(max(0.0, 1.0 - sr * sr));
+  vec3 n = normalize(vec3(vUv / EDGE, z));
+  float diff = max(dot(n, normalize(vec3(-0.35, 0.48, 0.80))), 0.0);
+  float starGlint = exp(-sr * sr * 16.0) * 0.22;
+  vec3 body = vColor.rgb * (0.64 + 0.38 * diff) + vec3(0.95, 0.96, 1.0) * starGlint;
+
+  float rimBand = smoothstep(rimInner(vState), 0.96, sr);
+  vec3 rimColor = rimFor(vState, vColor.rgb);
+  vec3 finalRgb = mix(body, rimColor, rimBand * 0.85);
+
+  float aa = 1.0 - smoothstep(0.92, 1.0, sr);
+  frag = vec4(finalRgb, aa * distFade * vAlpha);
 }`;
 
 const LINE_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
 layout(location=1) in float aAlpha;
+layout(location=2) in vec3 aColor;
 uniform mat4 uMVP;
+out vec3 vColor;
 out float vAlpha;
+out float vDepth;
 void main() {
-  gl_Position = uMVP * vec4(aPos, 1.0);
+  vec4 clip = uMVP * vec4(aPos, 1.0);
+  gl_Position = clip;
+  vDepth = max(1.0, -clip.w);
+  vColor = aColor;
   vAlpha = aAlpha;
 }`;
 
 const LINE_FS = `#version 300 es
 precision highp float;
+in vec3 vColor;
 in float vAlpha;
-uniform vec3 uColor;
+in float vDepth;
 out vec4 frag;
 void main() {
-  frag = vec4(uColor, vAlpha);
+  float fade = clamp(1.0 - vDepth / 2500.0, 0.15, 1.0);
+  frag = vec4(vColor, vAlpha * fade);
+}`;
+
+const STAR_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec4 aMeta; // temp, alpha, phase, speed
+uniform mat4 uMVP;
+uniform float uTime;
+out vec3 vCol;
+out float vAlpha;
+void main() {
+  float breathe = 0.82 + 0.18 * sin(uTime * aMeta.w * 0.4 + aMeta.z * 6.2831);
+  vAlpha = aMeta.y * 0.14 * breathe;
+  vCol = mix(vec3(0.68, 0.76, 0.88), vec3(0.88, 0.82, 0.72), aMeta.x);
+  gl_Position = uMVP * vec4(aPos, 1.0);
+  // Constant px size — stars feel infinitely far.
+  gl_PointSize = clamp(aMeta.y * 14.0, 1.0, 2.2);
+}`;
+
+const STAR_FS = `#version 300 es
+precision highp float;
+in vec3 vCol;
+in float vAlpha;
+out vec4 frag;
+void main() {
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(p, p);
+  if (r2 > 1.0) discard;
+  frag = vec4(vCol, exp(-r2 * 3.5) * vAlpha);
 }`;
 
 function compile(type: number, src: string): WebGLShader {
@@ -124,20 +236,30 @@ function program(vs: string, fs: string): WebGLProgram {
 
 const pointProg = program(POINT_VS, POINT_FS);
 const lineProg = program(LINE_VS, LINE_FS);
+const starProg = program(STAR_VS, STAR_FS);
 
 const pointLoc = {
   mvp: gl.getUniformLocation(pointProg, "uMVP"),
   scale: gl.getUniformLocation(pointProg, "uScale"),
+  pass: gl.getUniformLocation(pointProg, "uPass"),
   aPos: gl.getAttribLocation(pointProg, "aPos"),
   aSize: gl.getAttribLocation(pointProg, "aSize"),
   aColor: gl.getAttribLocation(pointProg, "aColor"),
   aAlpha: gl.getAttribLocation(pointProg, "aAlpha"),
+  aState: gl.getAttribLocation(pointProg, "aState"),
+  aHub: gl.getAttribLocation(pointProg, "aHub"),
 };
 const lineLoc = {
   mvp: gl.getUniformLocation(lineProg, "uMVP"),
-  color: gl.getUniformLocation(lineProg, "uColor"),
   aPos: gl.getAttribLocation(lineProg, "aPos"),
   aAlpha: gl.getAttribLocation(lineProg, "aAlpha"),
+  aColor: gl.getAttribLocation(lineProg, "aColor"),
+};
+const starLoc = {
+  mvp: gl.getUniformLocation(starProg, "uMVP"),
+  time: gl.getUniformLocation(starProg, "uTime"),
+  aPos: gl.getAttribLocation(starProg, "aPos"),
+  aMeta: gl.getAttribLocation(starProg, "aMeta"),
 };
 
 // ── Minimal mat4 (column-major, WebGL order) ──────────────────
@@ -181,10 +303,6 @@ function m4Trans(x: number, y: number, z: number): Mat4 {
   return m;
 }
 
-function m4Mul3(a: Mat4, b: Mat4, c: Mat4): Mat4 {
-  return m4Mul(m4Mul(a, b), c);
-}
-
 // Project a world point to CSS pixels. Returns null if behind camera.
 function project(
   mvp: Mat4,
@@ -208,10 +326,12 @@ interface SimNode extends GraphNode {
   r: number;
   sx: number; sy: number; // last projected screen pos (for labels/pick)
   behind: boolean;
+  state: number; // 0 normal · 1 neighbor · 2 selected · 3 dim · 4 hover
 }
 
 let nodes: SimNode[] = [];
 let edges: GraphEdge[] = [];
+let adjacency = new Map<string, Set<string>>();
 let nodeById = new Map<string, SimNode>();
 let selected: SimNode | null = null;
 let hover: SimNode | null = null;
@@ -219,6 +339,9 @@ let dragging: SimNode | null = null;
 let panning = false;
 let dragMoved = false;
 let alpha = 1;
+let starVbo: WebGLBuffer | null = null;
+let starCount = 0;
+let frameTime = 0;
 
 // Camera: orbit yaw/pitch + distance. Graphium-style turntable.
 let camYaw = 0.6;
@@ -265,8 +388,31 @@ function seed(): void {
     node.z = Math.sin(th) * rad * R;
     node.vx = node.vy = node.vz = 0;
     node.r = radius(node);
+    node.state = 0;
   });
   alpha = 1;
+}
+
+function buildAdjacency(): void {
+  adjacency = new Map();
+  for (const e of edges) {
+    if (!adjacency.has(e.source)) adjacency.set(e.source, new Set());
+    if (!adjacency.has(e.target)) adjacency.set(e.target, new Set());
+    adjacency.get(e.source)!.add(e.target);
+    adjacency.get(e.target)!.add(e.source);
+  }
+}
+
+function refreshStates(): void {
+  const selId = selected?.id ?? null;
+  const hovId = hover?.id ?? null;
+  const neighbors = selId ? adjacency.get(selId) : null;
+  for (const n of nodes) {
+    if (n.id === selId) n.state = 2;
+    else if (n.id === hovId) n.state = 4;
+    else if (selId) n.state = neighbors?.has(n.id) ? 1 : 3;
+    else n.state = 0;
+  }
 }
 
 // ── 3D force simulation ───────────────────────────────────────
@@ -335,94 +481,183 @@ function tick(): void {
 }
 
 // ── GPU buffers ───────────────────────────────────────────────
+// Node vertex: pos3, size1, color3, alpha1, state1, hub1 = 10 floats.
+// Sprite world size keeps Graphium-like proportions: typical nodes
+// land around 5–14 px radius on screen after perspective.
+const NODE_SIZE_SCALE = 0.22; // n.r * this * 2 ≈ sprite world width
 let pointVbo: WebGLBuffer | null = null;
 let lineVbo: WebGLBuffer | null = null;
 let pointCount = 0;
 let edgeVertCount = 0;
 
+function nodeState(n: SimNode): number {
+  return n.state;
+}
+function nodeHub(n: SimNode): number {
+  // Aura only for heavier nodes — Graphium's hubFactor analogue.
+  return Math.max(0, Math.min(1, (n.weight - 2) / 5));
+}
+
 function upload(): void {
-  // Interleaved: pos3, size1, color3, alpha1 → 8 floats per node.
-  const pdata = new Float32Array(nodes.length * 8);
+  refreshStates();
+  const pdata = new Float32Array(nodes.length * 10);
   nodes.forEach((n, i) => {
-    const o = i * 8;
+    const o = i * 10;
     pdata[o] = n.x; pdata[o + 1] = n.y; pdata[o + 2] = n.z;
-    pdata[o + 3] = n.r * 2.4; // world size → point px via uScale
+    pdata[o + 3] = n.r * NODE_SIZE_SCALE * 2;
     const c = COLORS[n.type];
     pdata[o + 4] = c[0]; pdata[o + 5] = c[1]; pdata[o + 6] = c[2];
     pdata[o + 7] = n.type === "page" ? 0.75 : 0.95;
+    pdata[o + 8] = nodeState(n);
+    pdata[o + 9] = nodeHub(n);
   });
   if (!pointVbo) pointVbo = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, pointVbo);
   gl.bufferData(gl.ARRAY_BUFFER, pdata, gl.DYNAMIC_DRAW);
   pointCount = nodes.length;
 
-  const ldata = new Float32Array(edges.length * 2 * 4);
+  // Edge vertex: pos3, alpha1, color3 = 7 floats. Color is the
+  // Graphium mix: slate pulled 28% toward the endpoint hues.
+  const ldata = new Float32Array(edges.length * 2 * 7);
   let w = 0;
+  const mixc = (a: SimNode | undefined, b: SimNode | undefined): [number, number, number] => {
+    const ca = a ? COLORS[a.type] : EDGE_SLATE;
+    const cb = b ? COLORS[b.type] : EDGE_SLATE;
+    const avg: [number, number, number] = [(ca[0] + cb[0]) / 2, (ca[1] + cb[1]) / 2, (ca[2] + cb[2]) / 2];
+    return [
+      EDGE_SLATE[0]! + (avg[0] - EDGE_SLATE[0]!) * 0.28,
+      EDGE_SLATE[1]! + (avg[1] - EDGE_SLATE[1]!) * 0.28,
+      EDGE_SLATE[2]! + (avg[2] - EDGE_SLATE[2]!) * 0.28,
+    ];
+  };
   for (const e of edges) {
     const a = nodeById.get(e.source);
     const b = nodeById.get(e.target);
     if (!a || !b) continue;
-    const alpha = Math.min(0.6, 0.1 + e.weight * 0.09);
+    const alpha = Math.min(0.5, 0.08 + e.weight * 0.07);
+    const col = mixc(a, b);
     ldata[w++] = a.x; ldata[w++] = a.y; ldata[w++] = a.z; ldata[w++] = alpha;
+    ldata[w++] = col[0]; ldata[w++] = col[1]; ldata[w++] = col[2];
     ldata[w++] = b.x; ldata[w++] = b.y; ldata[w++] = b.z; ldata[w++] = alpha;
+    ldata[w++] = col[0]; ldata[w++] = col[1]; ldata[w++] = col[2];
   }
-  edgeVertCount = w / 4;
+  edgeVertCount = w / 7;
   if (!lineVbo) lineVbo = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, lineVbo);
   gl.bufferData(gl.ARRAY_BUFFER, ldata, gl.DYNAMIC_DRAW);
 }
 
+function ensureStarfield(): void {
+  if (starVbo) return;
+  // ~600 stars on a far shell — Graphium's STARFIELD, static meta.
+  const N = 600;
+  const data = new Float32Array(N * 7); // pos3 + meta4
+  let s = 12345;
+  const rnd = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  for (let i = 0; i < N; i++) {
+    const o = i * 7;
+    // Uniform-ish direction on sphere, radius 1400–2600.
+    const u = rnd() * 2 - 1;
+    const th = rnd() * Math.PI * 2;
+    const rad = Math.sqrt(1 - u * u);
+    const R = 1400 + rnd() * 1200;
+    data[o] = Math.cos(th) * rad * R;
+    data[o + 1] = u * R;
+    data[o + 2] = Math.sin(th) * rad * R;
+    data[o + 3] = rnd(); // temp → cool/warm mix
+    data[o + 4] = 0.5 + rnd() * 0.9; // base alpha
+    data[o + 5] = rnd(); // phase
+    data[o + 6] = 0.5 + rnd() * 2.0; // breathe speed
+  }
+  starVbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, starVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  starCount = N;
+}
+
 // ── Render ────────────────────────────────────────────────────
-function mvp(): Mat4 {
-  const proj = m4Perspective((55 * Math.PI) / 180, W / Math.max(1, H), 1, 4000);
-  const view = m4Mul3(
-    m4Trans(0, 0, -camDist),
-    m4RotX(camPitch),
-    m4RotY(camYaw)
-  );
+let viewMat: Mat4 = new Float32Array(16);
+
+function matrices(): Mat4 {
+  const proj = m4Perspective((FOV * Math.PI) / 180, W / Math.max(1, H), 1, 5000);
+  const view = m4Mul(m4Trans(0, 0, -camDist), m4Mul(m4RotX(camPitch), m4RotY(camYaw)));
+  viewMat = view;
   return m4Mul(proj, view);
 }
 
+function bindPointAttribs(offsets: { pos: number; size: number; color: number; alpha: number; state: number; hub: number }): void {
+  const set = (loc: number, size: number, offset: number) => {
+    if (loc < 0) return;
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 10 * 4, offset * 4);
+  };
+  set(pointLoc.aPos, 3, offsets.pos);
+  set(pointLoc.aSize, 1, offsets.size);
+  set(pointLoc.aColor, 3, offsets.color);
+  set(pointLoc.aAlpha, 1, offsets.alpha);
+  set(pointLoc.aState, 1, offsets.state);
+  set(pointLoc.aHub, 1, offsets.hub);
+}
+
+function drawPoints(pass: number, m: Mat4): void {
+  gl.useProgram(pointProg);
+  gl.uniformMatrix4fv(pointLoc.mvp, false, m);
+  gl.uniform1f(pointLoc.pass, pass);
+  // gl_PointSize is device px: scale by drawing-buffer height.
+  const projScale = (gl.drawingBufferHeight / 2) / Math.tan((FOV * Math.PI) / 360);
+  gl.uniform1f(pointLoc.scale, projScale);
+  gl.bindBuffer(gl.ARRAY_BUFFER, pointVbo);
+  bindPointAttribs({ pos: 0, size: 3, color: 4, alpha: 7, state: 8, hub: 9 });
+  gl.drawArrays(gl.POINTS, 0, pointCount);
+}
+
 function draw(): void {
-  gl.clearColor(0.05, 0.05, 0.08, 1);
+  // Graphium clear color: deep blue-black.
+  gl.clearColor(7 / 255, 11 / 255, 18 / 255, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-  const m = mvp();
+  const m = matrices();
 
-  // Edges first (they sit "behind" nodes visually via depth).
+  // Starfield first — background layer, no depth writes.
+  ensureStarfield();
+  gl.useProgram(starProg);
+  gl.uniformMatrix4fv(starLoc.mvp, false, m);
+  gl.uniform1f(starLoc.time, frameTime);
+  gl.bindBuffer(gl.ARRAY_BUFFER, starVbo);
+  gl.enableVertexAttribArray(starLoc.aPos);
+  gl.vertexAttribPointer(starLoc.aPos, 3, gl.FLOAT, false, 28, 0);
+  gl.enableVertexAttribArray(starLoc.aMeta);
+  gl.vertexAttribPointer(starLoc.aMeta, 4, gl.FLOAT, false, 28, 12);
+  gl.depthMask(false);
+  gl.drawArrays(gl.POINTS, 0, starCount);
+  gl.depthMask(true);
+
+  // Edges.
   gl.useProgram(lineProg);
   gl.uniformMatrix4fv(lineLoc.mvp, false, m);
-  gl.uniform3f(lineLoc.color, EDGE_COLOR[0], EDGE_COLOR[1], EDGE_COLOR[2]);
   gl.bindBuffer(gl.ARRAY_BUFFER, lineVbo);
-  const lf = 4; // pos3 + alpha1
+  const lf = 7; // pos3 + alpha1 + color3
   gl.enableVertexAttribArray(lineLoc.aPos);
   gl.vertexAttribPointer(lineLoc.aPos, 3, gl.FLOAT, false, lf * 4, 0);
   gl.enableVertexAttribArray(lineLoc.aAlpha);
   gl.vertexAttribPointer(lineLoc.aAlpha, 1, gl.FLOAT, false, lf * 4, 12);
+  gl.enableVertexAttribArray(lineLoc.aColor);
+  gl.vertexAttribPointer(lineLoc.aColor, 3, gl.FLOAT, false, lf * 4, 16);
   gl.drawArrays(gl.LINES, 0, edgeVertCount);
 
-  // Nodes as point sprites.
-  gl.useProgram(pointProg);
-  gl.uniformMatrix4fv(pointLoc.mvp, false, m);
-  // uScale: world→px factor. With perspective, point size ≈
-  // worldSize * projScale / viewDepth; we fold projScale into u.
-  // gl_PointSize is in device px, so scale by the drawing buffer height.
-  const projScale = (gl.drawingBufferHeight / 2) / Math.tan((55 * Math.PI) / 360);
-  gl.uniform1f(pointLoc.scale, projScale);
-  gl.bindBuffer(gl.ARRAY_BUFFER, pointVbo);
-  const nf = 8; // pos3,size1,color3,alpha1
-  gl.enableVertexAttribArray(pointLoc.aPos);
-  gl.vertexAttribPointer(pointLoc.aPos, 3, gl.FLOAT, false, nf * 4, 0);
-  gl.enableVertexAttribArray(pointLoc.aSize);
-  gl.vertexAttribPointer(pointLoc.aSize, 1, gl.FLOAT, false, nf * 4, 12);
-  gl.enableVertexAttribArray(pointLoc.aColor);
-  gl.vertexAttribPointer(pointLoc.aColor, 3, gl.FLOAT, false, nf * 4, 16);
-  gl.enableVertexAttribArray(pointLoc.aAlpha);
-  gl.vertexAttribPointer(pointLoc.aAlpha, 1, gl.FLOAT, false, nf * 4, 28);
-  gl.drawArrays(gl.POINTS, 0, pointCount);
+  // Hub aura pass (additive-ish glow, no depth write).
+  gl.depthMask(false);
+  drawPoints(1, m);
+  gl.depthMask(true);
+
+  // Sphere pass.
+  drawPoints(0, m);
 
   drawLabels(m);
 }
@@ -439,11 +674,11 @@ function drawLabels(m: Mat4): void {
     n.sx = p?.x ?? -999;
     n.sy = p?.y ?? -999;
     n.behind = !p;
-    if (!p) continue;
+    if (!p || n.state === 3) continue; // dimmed nodes lose their label
     // Apparent radius shrinks with depth — scale label priority too.
     const depthFade = Math.min(1, 500 / Math.max(80, p.w * 60));
     const show =
-      n === selected || n === hover || n.type === "paper" ||
+      n === selected || n === hover || n.state === 1 || n.type === "paper" ||
       (n.weight >= 3 && depthFade > 0.45);
     if (!show) continue;
     const size = (n === selected || n === hover ? 12 : 10) * depthFade;
@@ -451,11 +686,13 @@ function drawLabels(m: Mat4): void {
     lctx.font = `${n === selected || n === hover ? "600 " : ""}${size}px system-ui`;
     lctx.fillStyle =
       n === selected ? "#ffffff" : `rgba(214,214,235,${0.85 * depthFade})`;
-    lctx.fillText(labelText(n), n.sx, n.sy - n.r * depthFade - 6);
+    lctx.fillText(labelText(n), n.sx, n.sy - n.r * 0.16 * 2 * depthFade - 6);
   }
 }
 
 function frame(): void {
+  const now = performance.now() / 1000;
+  frameTime = now;
   // A few sim ticks per frame while hot — settles fast, stays cheap.
   for (let i = 0; i < 3; i++) tick();
   upload();
@@ -467,15 +704,20 @@ function frame(): void {
 function pick(mx: number, my: number): SimNode | null {
   let best: SimNode | null = null;
   let bestD = Infinity;
+  const m = matrices();
+  const tanHalf = Math.tan((FOV * Math.PI) / 360);
   for (const n of nodes) {
-    if (n.behind) continue;
-    const d = Math.hypot(n.sx - mx, n.sy - my);
-    // Screen-space radius approximates the sprite size.
-    const m = mvp();
+    if (n.behind || n.state === 3) continue;
     const p = project(m, n.x, n.y, n.z);
     if (!p) continue;
-    const apparent = (n.r * 2.4 * (H / 2)) / Math.max(1, p.w) / Math.tan((55 * Math.PI) / 360) / 2;
-    if (d <= Math.max(8, apparent) && d < bestD) {
+    const d = Math.hypot(n.sx - mx, n.sy - my);
+    // Sprite CSS radius ≈ worldSize/2 * (H/2)/(tan·depth) / 2 … plus pad.
+    const worldW = n.r * NODE_SIZE_SCALE * 2;
+    const apparent = Math.max(
+      7,
+      (worldW * (H / 2)) / (2 * tanHalf * Math.max(1, p.w))
+    );
+    if (d <= apparent && d < bestD) {
       best = n;
       bestD = d;
     }
@@ -510,16 +752,13 @@ canvas.addEventListener("mousemove", (e) => {
   const dy = p.y - lastMouse.y;
   lastMouse = p;
   if (dragging) {
-    // Move the node on the camera-facing plane: right/up vectors
-    // in world space, scaled by depth so drag speed feels constant.
-    const m = mvp();
+    // Move the node on the camera-facing plane.
+    const m = matrices();
     const proj = project(m, dragging.x, dragging.y, dragging.z);
     if (proj) {
-      const scale = proj.w / ((H / 2) / Math.tan((55 * Math.PI) / 360));
-      // camera right = (cos yaw, 0, -sin yaw)… approximate via yaw only
+      const scale = proj.w / ((H / 2) / Math.tan((FOV * Math.PI) / 360));
       const cy = Math.cos(camYaw), sy = Math.sin(camYaw);
       const cp = Math.cos(camPitch), sp = Math.sin(camPitch);
-      // right vector (world) and up vector (world) of the camera
       const rx = cy, rz = -sy;
       const ux = -sy * sp, uy = cp, uz = -cy * sp;
       dragging.x += (rx * dx + ux * dy) * scale * 2.2;
@@ -536,7 +775,9 @@ canvas.addEventListener("mousemove", (e) => {
     alpha = Math.max(alpha, 0.15);
     return;
   }
+  const prev = hover;
   hover = pick(p.x, p.y);
+  if (hover !== prev) refreshStates();
   canvas.style.cursor = hover ? "pointer" : "grab";
 });
 
@@ -569,6 +810,7 @@ canvas.addEventListener(
 
 function select(n: SimNode | null): void {
   selected = n;
+  refreshStates();
   if (!n) {
     detailEl.hidden = true;
     return;
@@ -591,12 +833,13 @@ function select(n: SimNode | null): void {
 
 document.getElementById("nx-graph-detail-close")!.addEventListener("click", () => {
   selected = null;
+  refreshStates();
   detailEl.hidden = true;
 });
 
 // Debug/testing handle — read-only view of sim state.
 (window as unknown as { __nxGraph?: unknown }).__nxGraph = {
-  nodes: () => nodes.map((n) => ({ id: n.id, label: n.label, sx: n.sx, sy: n.sy, behind: n.behind, r: n.r })),
+  nodes: () => nodes.map((n) => ({ id: n.id, label: n.label, sx: n.sx, sy: n.sy, behind: n.behind, r: n.r, state: n.state })),
   pick,
 };
 
@@ -618,10 +861,11 @@ async function main(): Promise<void> {
 
   nodes = graph.nodes.map((n) => ({
     ...n, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, r: 0,
-    sx: 0, sy: 0, behind: false,
+    sx: 0, sy: 0, behind: false, state: 0,
   }));
   nodeById = new Map(nodes.map((n) => [n.id, n]));
   edges = graph.edges;
+  buildAdjacency();
   seed();
   // Pre-run so the first paint is already settled.
   for (let i = 0; i < 260 && alpha > 0.02; i++) tick();

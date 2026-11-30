@@ -31,9 +31,12 @@ to align with the gstack-ship release workflow.
   force-directed graph of the study log: papers, explained terms
   and pages as nodes, edges weighted by how often they co-occur.
   Opens from the History section's Graph button; orbit with drag,
-  zoom with scroll, drag nodes, click for details. Rendered with a
-  dependency-free WebGL2 point-sprite pipeline (~300 lines of
-  shaders + matrix math — no graph library in the bundle).
+  zoom with scroll, drag nodes, click for details; selecting a
+  node dims the rest and highlights its neighbors. Rendered with a
+  dependency-free WebGL2 pipeline styled after Graphium's GPU
+  renderer: analytic sphere impostors with rim-lit states, hub
+  aura/flare pass, per-edge colors with depth fade, and a breathing
+  starfield — no graph library in the bundle.
   Fully local — reads the same IndexedDB, no network.
 - **Broader citation recall** — four new citation patterns:
   bare arXiv IDs (`1706.03762`, the biggest real-world gap),
