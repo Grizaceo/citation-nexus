@@ -164,6 +164,31 @@ function renderFindingRow(group: FindingGroup): HTMLElement {
     actions.append(openBtn);
   }
 
+  // [Explain] — the hybrid AI feature. The popup's AI section
+  // listens for the "nx:explain" event and does the actual work
+  // (on-device Gemini Nano first, cloud fallback). Dispatching an
+  // event instead of calling into that module keeps the two
+  // decoupled: this file doesn't know the AI exists.
+  const explainBtn = document.createElement("button");
+  explainBtn.className = "nx-mini-btn nx-mini-btn-ai";
+  explainBtn.textContent = "Explain";
+  explainBtn.title =
+    "Explain this reference in the sentence it was found in — on-device first, cloud fallback.";
+  explainBtn.addEventListener("click", () => {
+    document.dispatchEvent(
+      new CustomEvent("nx:explain", {
+        detail: {
+          term: f.text,
+          label: f.label ?? f.patternId,
+          category: f.category,
+          patternId: f.patternId,
+          context: f.context ?? "",
+        },
+      })
+    );
+  });
+  actions.append(explainBtn);
+
   // [Save] button — appears only for high-confidence findings
   // (meta tag, JSON-LD, canonical link). The pure downloader
   // returns null for text-body matches (regla 'solo en las

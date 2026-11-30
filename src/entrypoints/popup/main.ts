@@ -18,6 +18,8 @@ import {
   state,
 } from "./state";
 import { setSub, paintPopup } from "./render";
+import { initAiSection } from "./ai";
+import { initHistorySection } from "./history";
 import "./keywords";
 import "./embeddings";
 import "./dev-tools";
@@ -32,6 +34,10 @@ async function loadTab(): Promise<void> {
   const res = await chrome.runtime.sendMessage({
     type: MSG.GET_TAB_CITATIONS,
     tabId: tab.id,
+    // Lets the background refuse state scanned from a previous
+    // document in this tab. Undefined when Chrome hides the URL, in
+    // which case the stored state is returned as before.
+    url: tab.url,
   });
   if (!res?.ok) {
     setSub("Background not ready");
@@ -53,14 +59,22 @@ async function loadTab(): Promise<void> {
   ) {
     state.lastAutoRescanAt = Date.now();
     setSub("Scanning…");
-    void chrome.runtime.sendMessage({ type: MSG.REQUEST_SCAN });
+    // The background resolves the target tab from `tabId` — a popup
+    // is not a tab, so `sender.tab` is undefined for this message.
+    void chrome.runtime.sendMessage({
+      type: MSG.REQUEST_SCAN,
+      tabId: state.currentTabId,
+    });
   }
 }
 
 
 
 document.getElementById("nx-rescan")?.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: MSG.REQUEST_SCAN });
+  await chrome.runtime.sendMessage({
+    type: MSG.REQUEST_SCAN,
+    tabId: state.currentTabId,
+  });
   // Force the next paint to refresh even if the count is the same.
   state.lastFindingsCount = -1;
   setTimeout(loadTab, 300);
@@ -141,3 +155,14 @@ function startAutoRefresh(): void {
 
 startAutoRefresh();
 loadTab();
+
+// ── AI section (Firebase AI Logic hybrid inference) ──────────
+// Wires the "Explain" / "Summarize page" features and the
+// offline-only toggle. Independent of the scan cycle: the AI
+// feature works off the findings the scan already produced.
+initAiSection();
+
+// ── History section (study log) ──────────────────────────────
+// Lists the entries the AI section records in IndexedDB and
+// offers JSON export / vault export / clear.
+initHistorySection();

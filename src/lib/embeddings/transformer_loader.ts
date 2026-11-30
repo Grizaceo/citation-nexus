@@ -93,7 +93,13 @@ export function loadModel(modelId: ModelId): Promise<Embedder> {
       // mutate the underlying buffer.
       return new Float32Array(data);
     };
-  })();
+  })().catch((err: unknown) => {
+    // Don't cache a failure: a transient network error while the
+    // model downloads would otherwise make every later call fail
+    // until the service worker happens to restart.
+    if (loaded.get(modelId) === promise) loaded.delete(modelId);
+    throw err;
+  });
 
   loaded.set(modelId, promise);
   return promise;

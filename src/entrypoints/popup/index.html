@@ -26,6 +26,27 @@
 
       <section class="nx-categories" id="nx-categories"></section>
 
+      <section class="nx-ai" id="nx-ai">
+        <header class="nx-ai-header">
+          <span class="nx-ai-label">AI</span>
+          <span class="nx-ai-status" id="nx-ai-status" data-status="off">off</span>
+        </header>
+        <label class="nx-toggle-line" title="Never send anything to the cloud. Short asks run on the on-device model (Gemini Nano); the page digest is blocked.">
+          <input type="checkbox" id="nx-ai-offline" />
+          <span>Offline only</span>
+        </label>
+        <div class="nx-ai-actions">
+          <button class="nx-btn nx-btn-sm" id="nx-ai-prepare" title="Download the on-device model (Gemini Nano). Chrome requires a click before the model can be created.">
+            Prepare on-device model
+          </button>
+          <button class="nx-btn nx-btn-sm" id="nx-ai-digest" disabled title="Sends a page excerpt to the cloud model for a summary. Long context — the on-device model can't take it.">
+            Summarize page
+          </button>
+        </div>
+        <div class="nx-ai-selection" id="nx-ai-selection" hidden></div>
+        <div class="nx-ai-output" id="nx-ai-output"></div>
+      </section>
+
       <section class="nx-embeddings nx-embeddings-hidden" id="nx-embeddings">
         <header class="nx-embeddings-header">
           <span class="nx-embeddings-label">Embeddings</span>
@@ -57,6 +78,27 @@
         <button class="nx-btn" id="nx-rescan">Rescan tab</button>
         <button class="nx-btn" id="nx-options">Options</button>
       </section>
+
+      <details class="nx-history" id="nx-history" data-empty="true">
+        <summary>History <span class="nx-history-count" id="nx-history-count">0</span></summary>
+        <div class="nx-history-body">
+          <p class="nx-history-note">
+            Everything the AI explained for you, kept locally in the
+            extension. Export it as JSON, or send it to your Obsidian
+            vault as Markdown notes (daily log + per-paper pages) —
+            that's what feeds the knowledge graph.
+          </p>
+          <ul class="nx-history-list" id="nx-history-list"></ul>
+          <p class="nx-history-empty" id="nx-history-empty">No explanations yet — use Explain on a finding or select text on a page.</p>
+          <div class="nx-history-actions">
+            <button class="nx-btn nx-btn-sm" id="nx-history-export" title="Download the study log as JSON">Export JSON</button>
+            <button class="nx-btn nx-btn-sm" id="nx-history-vault" title="Write the log as Markdown notes into your Obsidian vault (via the native host)">Send to vault</button>
+            <button class="nx-btn nx-btn-sm" id="nx-history-graph" title="Open the study graph — papers, terms and pages as a force-directed graph">Graph</button>
+            <button class="nx-btn nx-btn-sm nx-history-clear" id="nx-history-clear" title="Delete the local study log">Clear</button>
+          </div>
+          <div class="nx-history-status" id="nx-history-status"></div>
+        </div>
+      </details>
 
       <details class="nx-raw" open>
         <summary>Findings</summary>

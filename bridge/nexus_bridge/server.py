@@ -13,13 +13,19 @@ Endpoints:
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import logging
 import mimetypes
+import os
+import socket
+import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger("nexus_bridge")
@@ -39,6 +45,10 @@ PATTERN_SETS: list[dict[str, Any]] = [
         "patterns": [
             "arxiv.id",
             "arxiv.abs",
+            "arxiv.bare",
+            "arxiv.oldstyle",
+            "acl.anthology",
+            "citation.authoryear",
             "doi",
             "doi.url",
             "pmid",
@@ -154,6 +164,78 @@ class BatchDownloadResponse(BaseModel):
     results: list[DownloadResponse]
 
 
+# ── Request hardening ─────────────────────────────────────────
+
+# Host names a legitimate local client uses. A web page that rebinds
+# its own domain to 127.0.0.1 (DNS rebinding) reaches the bridge with
+# its own domain in the Host header — refuse those, or the page could
+# drive the bridge as if it were same-origin.
+ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+@app.middleware("http")
+async def _reject_foreign_host(request: Request, call_next):
+    host = (request.headers.get("host") or "").strip().lower()
+    if host.startswith("["):
+        hostname = host[1 : host.find("]")] if "]" in host else host
+    else:
+        hostname = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if hostname not in ALLOWED_HOSTS:
+        return JSONResponse({"ok": False, "error": "forbidden host"}, status_code=403)
+    return await call_next(request)
+
+
+def _safe_segment(value: str) -> bool:
+    """A single, non-hidden path segment: no separators, no NUL, no
+    "." / "..", no leading dot."""
+    return bool(value) and not (
+        any(c in value for c in ("/", "\\", "\x00"))
+        or value.startswith(".")
+    )
+
+
+def _inside(path: Path, root: Path) -> bool:
+    """`path` resolves to `root` or somewhere below it. Compares path
+    components, not string prefixes ("vault-evil" is not inside
+    "vault")."""
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except OSError:
+        return False
+
+
+MAX_DOWNLOAD_BYTES = int(os.environ.get("NEXUS_MAX_DOWNLOAD_BYTES", 100 * 1024 * 1024))
+MAX_DOWNLOAD_SECONDS = 120.0
+MAX_REDIRECTS = 5
+
+
+def _resolve_ips(host: str) -> list[str]:
+    return [info[4][0] for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)]
+
+
+def _check_public_url(url: str) -> str | None:
+    """None if `url` is http(s) and its host resolves only to public
+    addresses; otherwise the reason it is refused (SSRF guard — the
+    URL may come from a web page). Mirrors agent/native_host.py."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        return f"refusing non-http(s) URL scheme: {parts.scheme or '(none)'}"
+    if not parts.hostname:
+        return "URL has no host"
+    try:
+        ips = _resolve_ips(parts.hostname)
+    except (OSError, UnicodeError) as e:
+        return f"cannot resolve {parts.hostname}: {e}"
+    for ip in ips or ["invalid"]:
+        try:
+            addr = ipaddress.ip_address(ip.split("%", 1)[0])
+        except ValueError:
+            return f"unexpected address for {parts.hostname}: {ip}"
+        if not addr.is_global:
+            return f"refusing to fetch from a non-public address ({parts.hostname} -> {ip})"
+    return None
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     return {"ok": True, "version": VERSION}
@@ -178,16 +260,20 @@ def scan(req: ScanRequest) -> ScanResponse:
 
 @app.post("/import", response_model=ImportResponse)
 def import_finding(req: ImportRequest) -> ImportResponse:
+    # Validate BEFORE touching the filesystem: the category becomes a
+    # directory, and mkdir used to run before the traversal check.
+    if not _safe_segment(req.category):
+        return ImportResponse(ok=False, error="path traversal blocked")
     out_dir = DEFAULT_VAULT_ROOT / "imports" / req.category
-    out_dir.mkdir(parents=True, exist_ok=True)
     # Filename: alphanumeric + dash + underscore. Drop dots, slashes,
     # spaces, and any other shell-unfriendly character entirely.
     safe = "".join(c if (c.isalnum() or c in "-_") else "_" for c in req.text)[:80]
     target = out_dir / f"{safe}.md"
     # Defence in depth: refuse any path that escapes the vault.
-    if not str(target.resolve()).startswith(str(DEFAULT_VAULT_ROOT.resolve())):
+    if not _inside(target, DEFAULT_VAULT_ROOT):
         return ImportResponse(ok=False, error="path traversal blocked")
     try:
+        out_dir.mkdir(parents=True, exist_ok=True)
         target.write_text(_render(req), encoding="utf-8")
         return ImportResponse(ok=True, stored={"path": str(target)})
     except Exception as e:  # noqa: BLE001
@@ -218,10 +304,14 @@ def _do_download(req: DownloadRequest) -> DownloadResponse:
         return DownloadResponse(ok=False, error="missing required field")
     if req.format not in ("pdf", "html"):
         return DownloadResponse(ok=False, error=f"unsupported format: {req.format}")
-    if any(c in req.filename for c in ("/", "\\", "\x00")) or req.filename.startswith("."):
+    if not _safe_segment(req.filename):
         return DownloadResponse(ok=False, error=f"unsafe filename: {req.filename!r}")
+    if not _safe_segment(req.category):
+        return DownloadResponse(ok=False, error=f"unsafe category: {req.category!r}")
 
     target_dir = PAPERS_ROOT / req.category
+    if not _inside(target_dir, PAPERS_ROOT):
+        return DownloadResponse(ok=False, error="category escapes the vault")
     target = target_dir / f"{req.filename}.{req.format}"
 
     if target.exists() and target.stat().st_size > 1024:
@@ -235,20 +325,52 @@ def _do_download(req: DownloadRequest) -> DownloadResponse:
 
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
-        with httpx.stream("GET", req.url, timeout=30.0, follow_redirects=True) as r:
-            if r.status_code >= 400:
-                return DownloadResponse(
-                    ok=False, error=f"HTTP {r.status_code} from {req.url}"
-                )
-            content_type = r.headers.get("content-type", "")
-            with target.open("wb") as f:
-                for chunk in r.iter_bytes():
-                    f.write(chunk)
-            size = target.stat().st_size
+    except OSError as e:
+        return DownloadResponse(ok=False, error=f"write: {e}")
+    # Written under a temporary name and renamed when complete, so an
+    # interrupted transfer never looks like a finished download.
+    tmp = target_dir / f".{req.filename}.{req.format}.part"
+    try:
+        deadline = time.monotonic() + MAX_DOWNLOAD_SECONDS
+        current = req.url
+        content_type = ""
+        for _ in range(MAX_REDIRECTS + 1):
+            refused = _check_public_url(current)
+            if refused:
+                return DownloadResponse(ok=False, error=refused)
+            with httpx.stream("GET", current, timeout=30.0, follow_redirects=False) as r:
+                location = r.headers.get("location")
+                if 300 <= r.status_code < 400 and location:
+                    current = urljoin(current, location)
+                    continue
+                if r.status_code >= 400:
+                    return DownloadResponse(
+                        ok=False, error=f"HTTP {r.status_code} from {current}"
+                    )
+                content_type = r.headers.get("content-type", "")
+                written = 0
+                with tmp.open("wb") as f:
+                    for chunk in r.iter_bytes():
+                        written += len(chunk)
+                        if written > MAX_DOWNLOAD_BYTES:
+                            return DownloadResponse(ok=False, error="file too large")
+                        if time.monotonic() > deadline:
+                            return DownloadResponse(ok=False, error="download timed out")
+                        f.write(chunk)
+                break
+        else:
+            return DownloadResponse(ok=False, error="too many redirects")
+        os.replace(tmp, target)
+        size = target.stat().st_size
     except httpx.HTTPError as e:
         return DownloadResponse(ok=False, error=f"fetch: {e}")
     except OSError as e:
         return DownloadResponse(ok=False, error=f"write: {e}")
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
     return DownloadResponse(
         ok=True,
@@ -279,6 +401,8 @@ def list_papers(category: str | None = None) -> dict[str, Any]:
     """List downloaded papers. Optional `?category=...` filter.
     Returns paths + sizes so the agent can summarize what's
     on disk before asking the user what to do with it."""
+    if category is not None and not _safe_segment(category):
+        raise HTTPException(status_code=400, detail="invalid category")
     base = PAPERS_ROOT if category is None else PAPERS_ROOT / category
     if not base.exists():
         return {"count": 0, "items": [], "category": category}

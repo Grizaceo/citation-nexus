@@ -121,6 +121,13 @@ export interface Finding {
    *  come from meta tags or JSON-LD; text-body matches default
    *  to a fixed value. Used by `{ confidenceBelow: n }` falsifiers. */
   confidence?: number;
+  /** The sentence the match was found in, when the finding came
+   *  from the page body. Computed by the scanner and shipped to the
+   *  popup so the AI feature can explain a reference *in the context
+   *  it was cited in* rather than in the abstract. Empty for
+   *  metadata findings (meta tags, JSON-LD), which have no prose
+   *  around them. */
+  context?: string;
 }
 
 /** Like Finding but without the DOM node reference. Used by the

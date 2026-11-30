@@ -4,11 +4,21 @@
 // unit-tested without a real chrome.* global.
 
 import type { Finding } from "@/patterns/core";
+import {
+  normalizeSelection,
+  SELECTION_MAX_CHARS,
+  type SelectionPayload,
+} from "./selection";
+import { sameDocumentUrl } from "./tab-url";
 
 export interface TabState {
   url: string;
   title: string;
   findings: Finding[];
+  /** First slice of the page's readable text, captured locally by
+   *  the content script. Only sent to the cloud when the user asks
+   *  for the page digest. */
+  pageExcerpt: string;
   scannedAt: number;
 }
 
@@ -23,6 +33,9 @@ export const MSG = {
   DOWNLOAD_PAPER: "DOWNLOAD_PAPER",
   LOAD_EMBEDDING_MODEL: "LOAD_EMBEDDING_MODEL",
   EMBED_FIND_SIMILAR: "EMBED_FIND_SIMILAR",
+  EXPLAIN_SELECTION: "EXPLAIN_SELECTION",
+  /** Background → content script: rescan the page now. */
+  RESCAN_TAB: "NX_RESCAN_TAB",
 } as const;
 
 /** Minimal surface the dispatcher needs from chrome.* APIs. */
@@ -31,6 +44,12 @@ export interface BridgeDeps {
   fetch: typeof fetch;
   clipboard: { writeText: (text: string) => Promise<void> };
   executeScript: (tabId: number, files: string[]) => Promise<unknown>;
+  /**
+   * Message the content script running in a tab's top frame
+   * (chrome.tabs.sendMessage). Rejects when no instance is listening.
+   * Optional so tests that do not care can leave it out — REQUEST_SCAN
+   * then falls straight back to re-injecting the script. */
+  sendTabMessage?: (tabId: number, message: unknown) => Promise<unknown>;
   sendNativeMessage: (
     application: string,
     message: unknown,
@@ -45,6 +64,20 @@ export interface BridgeDeps {
    * Async: embed a single text using the named model. Throws
    * if the model hasn't been loaded. */
   embedText?: (modelId: string, text: string) => Promise<Float32Array>;
+  /**
+   * Persist a pending "explain this selection" payload where the
+   * popup can read it (chrome.storage.session in production). */
+  savePendingSelection?: (payload: SelectionPayload) => void | Promise<void>;
+  /**
+   * `chrome.runtime.getURL("")` — lets the router tell extension pages
+   * that live in a tab apart from content scripts. */
+  extensionOrigin?: string;
+  /**
+   * Try to open the action popup. Chrome requires a user gesture;
+   * the content-script click provides it, but the call can still
+   * fail — callers must tolerate that (the payload stays stored
+   * and the popup shows it on the next manual open). */
+  openPopup?: () => void | Promise<void>;
 }
 
 export interface IncomingMessage {
@@ -55,8 +88,45 @@ export interface IncomingMessage {
   // the consumer (each MSG.* handler validates what it needs).
   payload?: Record<string, unknown>;
   tabId?: number;
+  /** GET_TAB_CITATIONS: the URL the caller sees in that tab. When
+   *  given, state captured from a different document is not
+   *  returned. */
+  url?: string;
   key?: string;
   senderTabId?: number;
+}
+
+/** What an empty / unknown tab looks like to the popup. */
+function emptyTabState(): TabState {
+  return { url: "", title: "", findings: [], pageExcerpt: "", scannedAt: 0 };
+}
+
+/**
+ * Drop a tab's scan state when the tab starts loading a different
+ * document (wire to chrome.tabs.onUpdated).
+ *
+ * Tab ids survive navigation; the content script of the new page
+ * normally overwrites the state, but on pages where no content script
+ * runs (PDF viewer, chrome://, the Web Store) nothing would, and the
+ * previous page's findings and text excerpt would be served as if
+ * they belonged to the new page.
+ *
+ * `newUrl` is the tab's URL when Chrome reveals it (it only does for
+ * hosts the extension may access); when it doesn't, the state is
+ * dropped anyway — the next scan repopulates it.
+ */
+export function forgetTabOnNavigation(
+  tabStates: Map<number, TabState>,
+  tabId: number,
+  change: { status?: string; url?: string },
+  newUrl?: string
+): void {
+  if (change.status !== "loading" && !change.url) return;
+  const current = tabStates.get(tabId);
+  if (!current) return;
+  const url = change.url ?? newUrl;
+  if (url && sameDocumentUrl(current.url, url)) return;
+  tabStates.delete(tabId);
 }
 
 /** Read a string-typed field from a loose payload. Returns
@@ -89,6 +159,34 @@ export interface Sender {
    *  has Tab | undefined, where Tab.id is number | undefined. We
    *  tolerate that and fall back to msg.senderTabId. */
   tab?: { id?: number };
+  /** URL of the sending document: the web page for a content script,
+   *  a chrome-extension:// URL for the popup / options / graph pages. */
+  url?: string;
+}
+
+/**
+ * Messages a content script may send. Content scripts run inside web
+ * pages, so everything else — the native host, the local bridge, the
+ * embedding model, rescans of arbitrary tabs, other tabs' scan state —
+ * is reserved for the extension's own pages.
+ */
+const CONTENT_SCRIPT_MESSAGES: ReadonlySet<string> = new Set([
+  MSG.CITATIONS_UPDATE,
+  MSG.EXPLAIN_SELECTION,
+  MSG.COPY_FINDING,
+]);
+
+/**
+ * Is this message from a content script (as opposed to an extension
+ * page)? chrome.runtime.onMessage only delivers messages from this
+ * extension, so the sender is one of the two. Content scripts always
+ * come with `sender.tab`; an extension page opened in a tab (Options,
+ * the graph) also has one, so the URL decides.
+ */
+export function isFromContentScript(sender: Sender, extensionOrigin?: string): boolean {
+  if (!sender.tab) return false;
+  if (extensionOrigin && sender.url?.startsWith(extensionOrigin)) return false;
+  return true;
 }
 
 /**
@@ -101,7 +199,22 @@ export function handleMessage(
   msg: IncomingMessage,
   sender: Sender,
   deps: BridgeDeps
-): { sync: boolean; reply: unknown } {
+): {
+  sync: boolean;
+  reply: unknown;
+  /** Side work that outlives the reply (REQUEST_SCAN's rescan /
+   *  re-injection). Not sent anywhere; exposed so tests can await it. */
+  background?: Promise<unknown>;
+} {
+  if (
+    isFromContentScript(sender, deps.extensionOrigin) &&
+    !CONTENT_SCRIPT_MESSAGES.has(msg.type)
+  ) {
+    return {
+      sync: true,
+      reply: { ok: false, error: "message type not allowed from a content script" },
+    };
+  }
   switch (msg.type) {
     case MSG.CITATIONS_UPDATE: {
       const tabId = sender.tab?.id ?? msg.senderTabId ?? -1;
@@ -109,19 +222,21 @@ export function handleMessage(
         url: pluckString(msg.payload, "url", ""),
         title: pluckString(msg.payload, "title", ""),
         findings: pluckFindings(msg.payload, "findings"),
+        pageExcerpt: pluckString(msg.payload, "pageExcerpt", ""),
         scannedAt: Date.now(),
       });
       return { sync: true, reply: { ok: true } };
     }
     case MSG.GET_TAB_CITATIONS: {
       const tabId = msg.tabId ?? -1;
+      const stored = deps.tabStates.get(tabId);
+      // When the caller says which URL it sees in the tab, refuse
+      // state captured from another document: it is stale.
       const state =
-        deps.tabStates.get(tabId) ?? {
-          url: "",
-          title: "",
-          findings: [],
-          scannedAt: 0,
-        };
+        stored &&
+        (typeof msg.url !== "string" || sameDocumentUrl(stored.url, msg.url))
+          ? stored
+          : emptyTabState();
       return { sync: true, reply: { ok: true, state } };
     }
     case MSG.COPY_FINDING: {
@@ -141,7 +256,7 @@ export function handleMessage(
     case MSG.IMPORT_BRIDGE: {
       // Async; returns a promise resolved later. Caller must return
       // true to keep the channel open.
-      deps
+      const promise = deps
         .fetch("http://127.0.0.1:3002/import", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -150,16 +265,20 @@ export function handleMessage(
         .then((r) => r.json())
         .then((data) => ({ ok: true, data }))
         .catch((e) => ({ ok: false, error: String(e) }));
-      return { sync: false, reply: undefined };
+      return { sync: false, reply: promise };
     }
     case MSG.NATIVE_HEALTH: {
       // Async; the reply is the host's response.
+      //
+      // Resolve the host reply DIRECTLY — do not wrap it in
+      // `{ ok: true, data: resp }` here. background.ts wraps the
+      // resolved value once more, and a second wrap would hide the
+      // host's own `ok: false` behind an inner `ok: true`, so the
+      // popup would report success for a failed native call.
       const promise = new Promise<unknown>((resolve) => {
         try {
-          deps.sendNativeMessage(
-            "com.nexus.host",
-            { action: "health" },
-            (resp) => resolve({ ok: true, data: resp })
+          deps.sendNativeMessage("com.nexus.host", { action: "health" }, (resp) =>
+            resolve(resp)
           );
         } catch (e) {
           resolve({ ok: false, error: String(e) });
@@ -168,13 +287,14 @@ export function handleMessage(
       return { sync: false, reply: promise };
     }
     case MSG.NATIVE_IMPORT: {
-      // Async; the reply is the host's response.
+      // Async; the reply is the host's response. See NATIVE_HEALTH
+      // for why the host reply is not re-wrapped here.
       const promise = new Promise<unknown>((resolve) => {
         try {
           deps.sendNativeMessage(
             "com.nexus.host",
             { action: "import", request: msg.payload },
-            (resp) => resolve({ ok: true, data: resp })
+            (resp) => resolve(resp)
           );
         } catch (e) {
           resolve({ ok: false, error: String(e) });
@@ -188,12 +308,16 @@ export function handleMessage(
       // ~/.local/share/nexus/vault/papers/<category>/<filename>.<ext>.
       // The popup passes the DownloadInfo (url, category, filename,
       // format) computed by the pure downloader module.
+      //
+      // The host reply is resolved unwrapped so the popup sees the
+      // host's real `ok` flag and can report a failed download
+      // instead of a bogus "Saved ✓".
       const promise = new Promise<unknown>((resolve) => {
         try {
           deps.sendNativeMessage(
             "com.nexus.host",
             { action: "download", request: msg.payload },
-            (resp) => resolve({ ok: true, data: resp })
+            (resp) => resolve(resp)
           );
         } catch (e) {
           resolve({ ok: false, error: String(e) });
@@ -265,12 +389,65 @@ export function handleMessage(
       });
       return { sync: false, reply: promise };
     }
-    case MSG.REQUEST_SCAN: {
-      const tabId = sender.tab?.id ?? -1;
-      if (tabId !== -1) {
-        void deps.executeScript(tabId, ["content-scripts/content.js"]);
+    case MSG.EXPLAIN_SELECTION: {
+      // The content script's selection chip fired. Validate +
+      // normalize the text, persist it for the popup, then try to
+      // open the popup. All of it is best-effort: the reply is
+      // immediate and the side effects run detached, so a failure
+      // to open the popup never surfaces as a message error — the
+      // payload remains stored for the next manual popup open.
+      const text = normalizeSelection(pluckString(msg.payload, "text", ""));
+      if (!text) {
+        return { sync: true, reply: { ok: false, error: "selection too short" } };
       }
+      const payload: SelectionPayload = {
+        text: text.slice(0, SELECTION_MAX_CHARS),
+        pageTitle: pluckString(msg.payload, "pageTitle", "") || undefined,
+        url: pluckString(msg.payload, "url", "") || undefined,
+        // Stamp the capture time so the popup can expire a stale
+        // payload: chrome.storage.session lives for the whole browser
+        // session, so without this a selection made hours ago would
+        // reappear in the popup unannounced.
+        createdAt: Date.now(),
+      };
+      void (async () => {
+        try {
+          await deps.savePendingSelection?.(payload);
+          await deps.openPopup?.();
+        } catch {
+          /* popup stays closed; payload still stored */
+        }
+      })();
       return { sync: true, reply: { ok: true } };
+    }
+    case MSG.REQUEST_SCAN: {
+      // The popup is not a tab, so `sender.tab` is undefined for the
+      // requests it sends — the tab id has to come from the message
+      // payload. `sender.tab?.id` stays as the fallback for requests
+      // that originate from a content script.
+      const tabId = msg.tabId ?? sender.tab?.id ?? -1;
+      if (tabId === -1) return { sync: true, reply: { ok: true } };
+      // Ask the running content script to rescan. Only when nothing
+      // answers — the tab predates the install, or the extension was
+      // reloaded and the old script lost its runtime — inject a fresh
+      // copy, which scans on start. Re-injecting into a tab whose
+      // script is alive would replace that instance for nothing.
+      const done = (async () => {
+        try {
+          const r = (await deps.sendTabMessage?.(tabId, {
+            type: MSG.RESCAN_TAB,
+          })) as { ok?: boolean } | undefined;
+          if (r?.ok) return;
+        } catch {
+          /* no live content script in that tab */
+        }
+        // Swallow the rejection: the tab may be a chrome:// page we
+        // cannot script.
+        await deps
+          .executeScript(tabId, ["content-scripts/content.js"])
+          .catch(() => undefined);
+      })();
+      return { sync: true, reply: { ok: true }, background: done };
     }
     default:
       return { sync: true, reply: { ok: false, error: "Unknown message type" } };

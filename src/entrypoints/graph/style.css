@@ -1,0 +1,153 @@
+:root {
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: #0d0d14;
+  color: #e6e6f0;
+  font: 13px/1.45 system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+}
+
+#nx-graph {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+  z-index: 0;
+}
+#nx-graph:active {
+  cursor: grabbing;
+}
+#nx-graph-labels {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+#nx-graph-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: linear-gradient(rgba(13, 13, 20, 0.92), rgba(13, 13, 20, 0));
+  pointer-events: none;
+  z-index: 2;
+}
+#nx-graph-header > div:first-child {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+}
+#nx-graph-stats {
+  color: #8a8aa3;
+  font-size: 12px;
+}
+
+#nx-graph-legend {
+  display: flex;
+  gap: 14px;
+  color: #8a8aa3;
+  font-size: 12px;
+}
+#nx-graph-legend span {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+#nx-graph-legend span[data-type="paper"] {
+  background: #7aa2ff;
+}
+#nx-graph-legend span[data-type="term"] {
+  background: #f0b866;
+}
+#nx-graph-legend span[data-type="page"] {
+  background: #c792ea;
+}
+#nx-graph-legend .nx-graph-hint {
+  color: #5a5a75;
+  margin-left: 8px;
+}
+
+#nx-graph-detail {
+  position: fixed;
+  top: 48px;
+  right: 14px;
+  width: 280px;
+  padding: 14px 16px;
+  background: rgba(24, 24, 36, 0.96);
+  border: 1px solid #33334d;
+  border-radius: 10px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  z-index: 3;
+}
+#nx-graph-detail h2 {
+  margin: 0 24px 6px 0;
+  font-size: 14px;
+  line-height: 1.35;
+}
+#nx-graph-detail p {
+  margin: 4px 0;
+  color: #8a8aa3;
+  font-size: 12px;
+  word-break: break-word;
+}
+#nx-graph-detail a {
+  color: #7aa2ff;
+}
+#nx-graph-detail-close {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  background: none;
+  border: none;
+  color: #8a8aa3;
+  font-size: 18px;
+  cursor: pointer;
+}
+#nx-graph-detail-close:hover {
+  color: #e6e6f0;
+}
+
+#nx-graph-empty {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #8a8aa3;
+  text-align: center;
+  z-index: 1;
+}
+#nx-graph-empty[hidden],
+#nx-graph-detail[hidden] {
+  display: none;
+}
+#nx-graph-empty p:first-child {
+  font-size: 16px;
+  color: #c9c9de;
+}
+.nx-graph-hint {
+  max-width: 380px;
+}

@@ -5,6 +5,49 @@ priorities (P0 = blocker, P1 = next release, P2 = soon,
 P3 = eventually, P4 = someday). Items at the top of each
 section are higher priority.
 
+## ai (hybrid inference)
+
+- [x] **Firebase AI Logic hybrid layer** **Completed:** v0.3.0.0
+  The on-device / cloud split now exists in code, not just in the
+  README. `src/lib/ai/prompts.ts` owns the routing policy (pure,
+  unit-tested), `src/lib/ai/client.ts` owns the request path
+  behind a DI seam, and `src/lib/ai/firebase.ts` is the only file
+  that imports `firebase/ai`. 27 new unit tests.
+- [x] **Sentence context in the scan payload** **Completed:**
+  v0.3.0.0 The content script now ships the sentence each match
+  was found in, plus a whitespace-collapsed page excerpt. The
+  sentence is what makes an explanation useful — the model
+  answers about the prose the reader is looking at, not the bare
+  identifier.
+- [x] **Offline-only guarantee** **Completed:** v0.3.0.0
+  `nx.ai.offline.v1` in `chrome.storage.local`. When on,
+  [Explain] is forced to `ONLY_ON_DEVICE` (failing loudly if
+  Gemini Nano is absent) and [Summarize page] is disabled rather
+  than silently falling back to the cloud.
+- [x] **Firebase config without a rebuild** **Completed:**
+  v0.3.0.0 The Options page accepts the Firebase web config JSON
+  and stores it in `chrome.storage.local`; it overrides the
+  build-time `VITE_FIREBASE_*` env vars.
+- [ ] **Replace the ONNX embeddings with Gemini Nano** **Priority:**
+  P3 The local embedding stack (`@huggingface/transformers`, 22.5 MB
+  of WASM) overlaps with the on-device model. If the on-device
+  path proves fast enough, the embeddings section could be
+  dropped entirely — a much lighter extension. Needs a
+  quality/latency comparison first.
+- [ ] **Firestore-backed explanation history** **Priority:** P3
+  Explanations are ephemeral today. Syncing them per user would
+  make the extension genuinely useful across sessions ("what did
+  this paper's method do again?"). Also a good excuse to use
+  another Firebase product, which the challenge encourages.
+- [ ] **Remote Config for the routing policy** **Priority:** P4
+  The on-device input limit and the prompt wording are currently
+  compiled in. Remote Config would let us tune them without a
+  release — and would demonstrate the wider Firebase stack.
+- [ ] **Android / iOS ports** **Priority:** P4 The Grand Prize
+  judges give "strong consideration" to multi-platform apps, but a
+  second platform is a second codebase. Only worth it with weeks
+  of runway, not days.
+
 ## popup
 
 - [x] **Refactor `popup/main.ts` (633 LOC → 6 files)** **Priority:** P1 ✓
