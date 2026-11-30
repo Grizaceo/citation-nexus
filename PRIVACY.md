@@ -35,11 +35,25 @@ permissions that warrant a public explanation.
     the Options page)
   - Last-known findings for the active tab (cache for the
     popup)
+- A **study log** in IndexedDB (`citation-nexus-study`), created
+  automatically: every successful [Explain], [Explain
+  selection] or [Summarize page] answer is appended with its
+  timestamp, the term or passage, the page title and URL, the
+  answer text, which inference source produced it, and the
+  resolved paper metadata when the term was an arXiv ID found
+  in the bundled index. This database lives only inside the
+  extension profile on the device. The popup's History section
+  lists it, offers a JSON export (a file the user downloads),
+  and a "Send to vault" action that writes markdown study
+  notes into the user's local vault **only on explicit click**
+  via the native messaging host — nothing is sent to any
+  server.
 - Files to the user's local filesystem, **only** when the
   user clicks the [Save] button on a high-confidence
-  finding. The destination is the local vault directory
-  configured in the bridge. No file is ever written without
-  an explicit user click.
+  finding, or the [Send to vault] button in the History
+  section. Destinations are the local vault directory
+  configured in the bridge / `NEXUS_STUDY_ROOT`. No file is
+  ever written without an explicit user click.
 
 ## Network requests the extension makes
 
@@ -144,8 +158,14 @@ Two features, with deliberately different privacy profiles:
 
 Data handled by the cloud requests is limited to the prompt text
 described above plus the page title. The extension does not send
-browsing history, and it does not store the AI responses
-anywhere: they live in the popup until it closes.
+browsing history.
+
+AI responses are kept in two places, both local: in the popup
+until it closes, and — once an answer succeeds — appended to the
+IndexedDB study log described above so the user can review,
+export or send them to their vault. Entries can be deleted at
+any time from the History section's "Clear" action, and the
+whole database can be wiped by uninstalling the extension.
 
 Firebase AI Logic requires [App Check](https://firebase.google.com/docs/app-check),
 which is enabled for the AI Logic API on all Firebase projects

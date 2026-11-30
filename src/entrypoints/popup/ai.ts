@@ -37,6 +37,8 @@ import {
   PENDING_SELECTION_KEY,
   type SelectionPayload,
 } from "@/lib/selection";
+import { recordStudyEntry } from "@/lib/study-log";
+import { refreshHistorySection } from "./history";
 import {
   FIREBASE_CONFIG_STORAGE_KEY,
   firebaseConfigFromEnv,
@@ -191,15 +193,15 @@ async function getClient(): Promise<HybridAiClient> {
 }
 
 // ── Features ─────────────────────────────────────────────────
-/** The active tab's title, used to orient the model ("the document
- *  is titled X"). Undefined when the tab can't be read — the prompt
- *  simply omits the line. */
-async function activePageTitle(): Promise<string | undefined> {
+/** The active tab's title and URL, used to orient the model and to
+ *  tag study-log entries ("which paper was I reading when I asked
+ *  this?"). Undefined fields when the tab can't be read. */
+async function activeTabInfo(): Promise<{ title?: string; url?: string }> {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    return tab?.title || undefined;
+    return { title: tab?.title || undefined, url: tab?.url || undefined };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -224,19 +226,38 @@ async function handleExplain(detail: ExplainDetail): Promise<void> {
         }
       }
     }
+    const tab = await activeTabInfo();
     const result = await client.explain(
       {
         term: detail.term,
         label: detail.label,
         category: detail.category,
         context: detail.context,
-        pageTitle: await activePageTitle(),
+        pageTitle: tab.title,
         ...(resolvedPaper ? { resolvedPaper } : {}),
       },
       { offlineOnly }
     );
     paintSourceStatus(result);
     renderResult(detail.term, result);
+    // Study log: record what was explained, where, and what the
+    // model said. Fire-and-forget — a logging failure must never
+    // break the answer the user is already reading.
+    void recordStudyEntry({
+      kind: "explain",
+      subject: detail.term,
+      term: detail.term,
+      pageTitle: tab.title ?? "",
+      pageUrl: tab.url ?? "",
+      answer: result.text,
+      source: result.source,
+      ...(resolvedPaper
+        ? {
+            paperArxivId: resolvedPaper.arxivId,
+            paperTitle: resolvedPaper.title,
+          }
+        : {}),
+    }).then(() => refreshHistorySection()).catch(() => {});
   } catch (err) {
     const e = err instanceof AiError ? err : new AiError(String(err), "unknown");
     paintStatus("error", e.kind === "not_configured" ? "not configured" : "error");
@@ -384,6 +405,16 @@ async function handleExplainSelection(payload: SelectionPayload): Promise<void> 
     );
     paintSourceStatus(result);
     renderResult("Selected passage", result);
+    // Study log — same record as the citation explain, tagged as a
+    // selection so the History view can tell them apart.
+    void recordStudyEntry({
+      kind: "selection",
+      subject: payload.text.slice(0, 140),
+      pageTitle: payload.pageTitle ?? "",
+      pageUrl: payload.url ?? "",
+      answer: result.text,
+      source: result.source,
+    }).then(() => refreshHistorySection()).catch(() => {});
     // The answer is on screen; the pending payload has served its
     // purpose. Clear it so a later manual popup open doesn't
     // resurrect a stale selection.

@@ -79,6 +79,26 @@
         <button class="nx-btn" id="nx-options">Options</button>
       </section>
 
+      <details class="nx-history" id="nx-history" data-empty="true">
+        <summary>History <span class="nx-history-count" id="nx-history-count">0</span></summary>
+        <div class="nx-history-body">
+          <p class="nx-history-note">
+            Everything the AI explained for you, kept locally in the
+            extension. Export it as JSON, or send it to your Obsidian
+            vault as Markdown notes (daily log + per-paper pages) —
+            that's what feeds the knowledge graph.
+          </p>
+          <ul class="nx-history-list" id="nx-history-list"></ul>
+          <p class="nx-history-empty" id="nx-history-empty">No explanations yet — use Explain on a finding or select text on a page.</p>
+          <div class="nx-history-actions">
+            <button class="nx-btn nx-btn-sm" id="nx-history-export" title="Download the study log as JSON">Export JSON</button>
+            <button class="nx-btn nx-btn-sm" id="nx-history-vault" title="Write the log as Markdown notes into your Obsidian vault (via the native host)">Send to vault</button>
+            <button class="nx-btn nx-btn-sm nx-history-clear" id="nx-history-clear" title="Delete the local study log">Clear</button>
+          </div>
+          <div class="nx-history-status" id="nx-history-status"></div>
+        </div>
+      </details>
+
       <details class="nx-raw" open>
         <summary>Findings</summary>
         <div class="nx-findings" id="nx-findings"></div>

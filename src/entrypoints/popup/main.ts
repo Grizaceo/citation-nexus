@@ -19,6 +19,7 @@ import {
 } from "./state";
 import { setSub, paintPopup } from "./render";
 import { initAiSection } from "./ai";
+import { initHistorySection } from "./history";
 import "./keywords";
 import "./embeddings";
 import "./dev-tools";
@@ -148,3 +149,8 @@ loadTab();
 // offline-only toggle. Independent of the scan cycle: the AI
 // feature works off the findings the scan already produced.
 initAiSection();
+
+// ── History section (study log) ──────────────────────────────
+// Lists the entries the AI section records in IndexedDB and
+// offers JSON export / vault export / clear.
+initHistorySection();

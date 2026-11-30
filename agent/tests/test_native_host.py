@@ -287,3 +287,74 @@ def test_recv_message_decodes_length_prefixed_frame(monkeypatch):
     monkeypatch.setattr(sys, "stdin", FakeStdin(encoded))
     decoded = mod.recv_message()
     assert decoded == payload
+
+
+def _study_entry(**over):
+    base = {
+        "id": 1,
+        "ts": 1760000000.0,
+        "kind": "explain",
+        "subject": "arXiv:1706.03762",
+        "term": "arXiv:1706.03762",
+        "pageTitle": "Attention Is All You Need — repo copy",
+        "pageUrl": "http://127.0.0.1:8931/paper.html",
+        "answer": "The Transformer paper proposes attention-only architectures.",
+        "source": "on-device",
+        "paperArxivId": "1706.03762",
+        "paperTitle": "Attention Is All You Need",
+    }
+    base.update(over)
+    return base
+
+
+def test_log_study_writes_daily_log_and_paper_note(tmp_path, monkeypatch):
+    mod = load_host()
+    monkeypatch.setattr(mod, "STUDY_ROOT", tmp_path)
+    result = mod.dispatch({"action": "log_study", "request": {"entries": [_study_entry()]}})
+    assert result["ok"] is True
+    assert result["written"] == 2  # one daily block + one paper mention
+
+    from datetime import datetime
+    date = datetime.fromtimestamp(1760000000.0).strftime("%Y-%m-%d")
+    daily = (tmp_path / "Logs" / f"{date}.md").read_text(encoding="utf-8")
+    assert "Attention Is All You Need" in daily
+    assert "[[Attention Is All You Need — repo copy]]" in daily
+    assert "nx:1" in daily
+    assert "on-device" in daily
+
+    papers = list((tmp_path / "Papers").glob("*.md"))
+    assert len(papers) == 1
+    note = papers[0].read_text(encoding="utf-8")
+    assert "1706.03762" in note
+    assert "## Mentions" in note
+    assert "nx:1" in note
+
+
+def test_log_study_is_idempotent(tmp_path, monkeypatch):
+    mod = load_host()
+    monkeypatch.setattr(mod, "STUDY_ROOT", tmp_path)
+    req = {"entries": [_study_entry()]}
+    first = mod.dispatch({"action": "log_study", "request": req})
+    second = mod.dispatch({"action": "log_study", "request": req})
+    assert first["ok"] and second["ok"]
+    assert second["written"] == 0
+    assert second["skipped"] == 2
+
+
+def test_log_study_rejects_missing_entries(tmp_path, monkeypatch):
+    mod = load_host()
+    monkeypatch.setattr(mod, "STUDY_ROOT", tmp_path)
+    result = mod.dispatch({"action": "log_study", "request": {}})
+    assert result["ok"] is False
+    assert "entries" in result["error"]
+
+
+def test_log_study_entry_without_paper_only_writes_daily(tmp_path, monkeypatch):
+    mod = load_host()
+    monkeypatch.setattr(mod, "STUDY_ROOT", tmp_path)
+    entry = _study_entry(id=7, kind="selection", paperArxivId=None, paperTitle=None,
+                         subject="The Transformer relies on attention mechanisms only.")
+    result = mod.dispatch({"action": "log_study", "request": {"entries": [entry]}})
+    assert result["ok"] is True
+    assert result["written"] == 1
+    assert not (tmp_path / "Papers").exists()

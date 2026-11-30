@@ -622,3 +622,123 @@ body {
   border-color: var(--accent);
   color: #b9c8ff;
 }
+
+/* ── History (study log) ───────────────────────────────────── */
+.nx-history {
+  margin-top: 8px;
+}
+.nx-history summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-mute);
+  padding: 2px 0;
+}
+.nx-history-count {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(106, 140, 255, 0.18);
+  color: #8fa8ff;
+  font-size: 10px;
+  text-align: center;
+}
+.nx-history-body {
+  margin-top: 6px;
+}
+.nx-history-note {
+  font-size: 10px;
+  color: var(--fg-mute);
+  margin: 0 0 6px;
+  line-height: 1.4;
+}
+.nx-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.nx-history[data-empty="false"] .nx-history-empty {
+  display: none;
+}
+.nx-history[data-empty="true"] .nx-history-list {
+  display: none;
+}
+.nx-history-empty {
+  font-size: 10.5px;
+  color: var(--fg-mute);
+  font-style: italic;
+  margin: 0 0 6px;
+}
+.nx-history-entry {
+  border-left: 2px solid rgba(106, 140, 255, 0.35);
+  padding-left: 6px;
+}
+.nx-history-entry-head {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.nx-history-subject {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--fg);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nx-history-badge {
+  font-size: 8.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--fg-mute);
+  flex-shrink: 0;
+}
+.nx-history-badge[data-source="on-device"] {
+  background: rgba(52, 168, 83, 0.2);
+  color: #5fcf6a;
+}
+.nx-history-badge[data-source="cloud"] {
+  background: rgba(106, 140, 255, 0.2);
+  color: #8fa8ff;
+}
+.nx-history-meta {
+  font-size: 9px;
+  color: var(--fg-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.nx-history-answer {
+  font-size: 10px;
+  color: var(--fg-mute);
+  line-height: 1.4;
+  margin-top: 2px;
+}
+.nx-history-actions {
+  display: flex;
+  gap: 5px;
+  margin-top: 6px;
+}
+.nx-history-clear {
+  opacity: 0.7;
+}
+.nx-history-status {
+  font-size: 10px;
+  color: var(--fg-mute);
+  margin-top: 4px;
+  min-height: 12px;
+}

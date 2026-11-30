@@ -50,6 +50,15 @@ DEFAULT_VAULT_ROOT = Path(
 ).expanduser()
 PAPERS_ROOT = DEFAULT_VAULT_ROOT / "papers"
 
+# Study-log notes root. Defaults to the user's Obsidian vault research
+# folder so Graphium / Obsidian graph pick the notes up; override with
+# NEXUS_STUDY_ROOT for a different vault or a plain directory.
+STUDY_ROOT = Path(
+    os.environ.get(
+        "NEXUS_STUDY_ROOT", Path.home() / "OBSIDIAN/VAULT/03-Research"
+    )
+).expanduser()
+
 
 def log(msg: str) -> None:
     try:
@@ -117,6 +126,14 @@ def dispatch(msg: dict[str, Any]) -> dict[str, Any]:
         # path of the saved file plus size, so the popup can show
         # "Saved to ~/.local/share/nexus/vault/papers/arxiv/2401.01234.pdf".
         return _do_download(msg.get("request", {}))
+    if action == "log_study":
+        # Write study-log entries as Markdown notes: one daily log
+        # (Logs/YYYY-MM-DD.md) plus one note per resolved paper
+        # (Papers/<arxivId> - <title>.md). Wikilinks make the pages
+        # and papers graph nodes for Obsidian/Graphium. Entries are
+        # deduplicated by an <!-- nx:<id> --> marker so re-sending
+        # the whole log is cheap and idempotent.
+        return _do_log_study(msg.get("request", {}))
     return {"ok": False, "error": f"unknown action: {action}"}
 
 
@@ -195,6 +212,199 @@ def _do_download(req: dict[str, Any]) -> dict[str, Any]:
         "size": size,
         "format": fmt,
         "contentType": content_type,
+    }
+
+
+def _safe_name(text: str, max_len: int = 120) -> str:
+    """Reduce arbitrary text to a safe single-path-component filename.
+
+    Keeps letters, digits, spaces, dash, underscore and dot; everything
+    else becomes '-'. Refuses leading dots (hidden files) and empty
+    results. Path separators can never survive this.
+    """
+    out = []
+    for ch in text:
+        out.append(ch if (ch.isalnum() or ch in " -_.") else "-")
+    cleaned = "".join(out).strip(" .")[:max_len].strip()
+    return cleaned or "untitled"
+
+
+def _wikilink(text: str) -> str:
+    """Sanitize a string for use inside [[ ]]."""
+    return text.replace("[", "(").replace("]", ")").replace("|", "-").replace("#", " ").strip() or "untitled"
+
+
+def _entry_marker(entry: dict[str, Any]) -> str:
+    """Stable dedup marker for an entry. Prefers the IndexedDB id;
+    falls back to a content hash so id-less entries still dedupe."""
+    eid = entry.get("id")
+    if eid is not None:
+        return f"nx:{eid}"
+    import hashlib
+
+    raw = json.dumps(entry, sort_keys=True, default=str)
+    return f"nx:h{hashlib.sha1(raw.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _entry_date(entry: dict[str, Any]):
+    from datetime import datetime
+
+    ts = entry.get("ts")
+    try:
+        return datetime.fromtimestamp(float(ts))
+    except (TypeError, ValueError, OSError):
+        return datetime.now()
+
+
+def _daily_block(entry: dict[str, Any]) -> str:
+    """One study-log entry rendered as a Markdown section for the
+    daily log. Wikilinks link the page and (when resolved) the paper
+    so Obsidian/Graphium see the edges."""
+    dt = _entry_date(entry)
+    kind = entry.get("kind", "explain")
+    subject = entry.get("subject") or entry.get("term") or "(no subject)"
+    page_title = entry.get("pageTitle") or entry.get("pageUrl") or "unknown page"
+    page_url = entry.get("pageUrl") or ""
+    source = entry.get("source") or "unknown"
+    answer = (entry.get("answer") or "").strip()
+    paper_title = entry.get("paperTitle")
+    paper_arxiv = entry.get("paperArxivId")
+
+    heading_subject = (
+        f"`{subject}`" if kind == "explain" else f"“{subject}”"
+    )
+    lines = [
+        f"### {dt:%H:%M} — {'Explain' if kind == 'explain' else 'Selection explained'}: {heading_subject}",
+        "",
+        f"- Page: [[{_wikilink(page_title)}]]" + (f" (<{page_url}>)" if page_url else ""),
+        f"- Source: {source}",
+    ]
+    if paper_title or paper_arxiv:
+        paper_label = paper_title or paper_arxiv
+        arxiv_bit = f" · arXiv:{paper_arxiv}" if paper_arxiv else ""
+        lines.append(f"- Paper: [[{_wikilink(paper_label)}]]{arxiv_bit}")
+    if answer:
+        lines += ["", "> " + answer.replace("\n", "\n> ")]
+    lines += ["", f"<!-- {_entry_marker(entry)} -->", ""]
+    return "\n".join(lines)
+
+
+def _paper_block(entry: dict[str, Any]) -> str:
+    """One mention rendered inside a per-paper note."""
+    dt = _entry_date(entry)
+    subject = entry.get("subject") or entry.get("term") or ""
+    page_title = entry.get("pageTitle") or entry.get("pageUrl") or "unknown page"
+    page_url = entry.get("pageUrl") or ""
+    answer = (entry.get("answer") or "").strip()
+    excerpt = answer[:280] + ("…" if len(answer) > 280 else "")
+
+    subj = f" — “{subject[:120]}”" if subject else ""
+    lines = [
+        f"- {dt:%Y-%m-%d} on [[{_wikilink(page_title)}]]" + (f" (<{page_url}>)" if page_url else "") + subj,
+    ]
+    if excerpt:
+        lines.append(f"  > {excerpt}")
+    lines.append(f"  <!-- {_entry_marker(entry)} -->")
+    return "\n".join(lines)
+
+
+def _append_dedup(path: Path, block: str, marker: str) -> str:
+    """Append `block` to `path` unless `marker` is already present.
+    Returns 'written' or 'skipped'. Creates parent dirs and a file
+    header is the caller's job (handled by the callers below)."""
+    existing = ""
+    if path.exists():
+        try:
+            existing = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            existing = ""
+    if marker in existing:
+        return "skipped"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(block)
+    return "written"
+
+
+def _do_log_study(req: dict[str, Any]) -> dict[str, Any]:
+    """Persist study-log entries as Markdown notes in the vault.
+
+    Request shape:
+        { entries: [StudyEntry, ...] }   (from the extension's
+        IndexedDB study log, serialized over native messaging)
+
+    Writes:
+        <STUDY_ROOT>/Logs/YYYY-MM-DD.md     — chronological log
+        <STUDY_ROOT>/Papers/<name>.md       — one note per resolved paper
+
+    Returns { ok, written, skipped, root }.
+    """
+    entries = req.get("entries")
+    if not isinstance(entries, list):
+        return {"ok": False, "error": "missing 'entries' list"}
+    entries = entries[:500]
+
+    written = skipped = 0
+    errors: list[str] = []
+
+    # Group by local date for the daily logs.
+    daily: dict[str, list[dict[str, Any]]] = {}
+    papers: dict[str, list[dict[str, Any]]] = {}
+    paper_meta: dict[str, dict[str, Any]] = {}
+
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        dt = _entry_date(e)
+        daily.setdefault(f"{dt:%Y-%m-%d}", []).append(e)
+        label = e.get("paperTitle") or e.get("paperArxivId")
+        if label:
+            key = _safe_name(
+                f"{e.get('paperArxivId') or 'paper'} - {label}"
+            )
+            papers.setdefault(key, []).append(e)
+            paper_meta[key] = e
+
+    try:
+        # Daily logs.
+        for date, items in daily.items():
+            path = STUDY_ROOT / "Logs" / f"{date}.md"
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"# Study log — {date}\n\n", encoding="utf-8")
+            for e in items:
+                result = _append_dedup(path, _daily_block(e), _entry_marker(e))
+                written += result == "written"
+                skipped += result == "skipped"
+
+        # Per-paper notes.
+        for name, items in papers.items():
+            meta = paper_meta[name]
+            path = STUDY_ROOT / "Papers" / f"{name}.md"
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                title = meta.get("paperTitle") or name
+                arxiv = meta.get("paperArxivId")
+                header = [f"# {title}", ""]
+                if arxiv:
+                    header.append(f"- arXiv: [{arxiv}](https://arxiv.org/abs/{arxiv})")
+                header += ["", "## Mentions", ""]
+                path.write_text("\n".join(header), encoding="utf-8")
+            for e in items:
+                result = _append_dedup(path, _paper_block(e) + "\n", _entry_marker(e))
+                written += result == "written"
+                skipped += result == "skipped"
+    except OSError as exc:
+        errors.append(str(exc))
+
+    if errors:
+        return {"ok": False, "error": "; ".join(errors), "written": written, "skipped": skipped}
+    log(f"log_study: {written} written, {skipped} skipped -> {STUDY_ROOT}")
+    return {
+        "ok": True,
+        "written": written,
+        "skipped": skipped,
+        "root": str(STUDY_ROOT),
     }
 
 

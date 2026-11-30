@@ -86,6 +86,14 @@ any page and an **Explain** chip appears next to the selection —
 the popup opens with the passage quoted, ready to be explained
 (on-device first; long selections go to the cloud).
 
+Every successful answer is appended to a local **study log**
+(IndexedDB — nothing leaves the device). The popup's History
+section lists recent entries, exports them as JSON, and can send
+them to your Obsidian vault as markdown notes (a daily log note
+plus per-paper notes with `[[wikilinks]]`, via the native
+messaging host — only on explicit click). That is what turns the
+extension into a study companion: explain → log → graph.
+
 Setup (needs a Firebase project — see
 [`docs/HACKATHON.md`](docs/HACKATHON.md) for the full walkthrough):
 
@@ -107,6 +115,10 @@ Code map:
 - `src/lib/ai/firebase.ts` — the only file that imports
   `firebase/ai`.
 - `src/entrypoints/popup/ai.ts` — the popup's AI panel.
+- `src/lib/study-log.ts` + `src/entrypoints/popup/history.ts` —
+  the IndexedDB study log and its History UI.
+- `agent/native_host.py` — `log_study` action writes the vault
+  notes (`Logs/YYYY-MM-DD.md` + `Papers/<arxivId> - <title>.md`).
 
 ## Quick start
 

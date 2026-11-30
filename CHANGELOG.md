@@ -19,6 +19,14 @@ to align with the gstack-ship release workflow.
   resolves the paper against a bundled local index (7,141 papers
   with title, authors, year and abstract) so the model describes the
   actual work instead of the identifier format.
+- **Study log** — every successful AI answer (explain, selection
+  explain, page digest) is appended to a local IndexedDB database
+  with its timestamp, page, answer text, inference source and the
+  resolved paper metadata when available. The popup gains a
+  History section listing recent entries with JSON export, a
+  "Send to vault" action that writes markdown study notes into the
+  user's Obsidian vault via the native messaging host (daily log
+  note + per-paper notes with wikilinks), and a Clear action.
 
 ## [0.3.0.0] - 2026-11-28
 
